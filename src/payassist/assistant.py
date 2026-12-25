@@ -21,7 +21,12 @@ from payassist.database import (
     get_monthly_spending,
     get_recent_transactions,
 )
-from payassist.guardrails import detect_suspicious_prompt, redact_secrets, validate_user_message
+from payassist.guardrails import (
+    detect_suspicious_prompt,
+    redact_card_numbers,
+    redact_secrets,
+    validate_user_message,
+)
 from payassist.policies import search_policies
 from payassist.tools import (
     ConfirmationRequiredError,
@@ -335,6 +340,35 @@ def execute_tool(
         return {"status": "confirmation_required", "message": str(exc)}
     except (KeyError, ValueError, LookupError, TypeError) as exc:
         return {"status": "error", "error": str(exc)}
+
+
+def extract_pending_ticket(tool_events: tuple[dict[str, Any], ...] | list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return sanitized ticket args if any tool event requires user confirmation.
+
+    Only ``ticket_type``, ``summary`` (card-redacted), and ``transaction_id`` are
+    retained; any model-supplied ``account_id`` or ``confirmed`` keys are dropped.
+    """
+    for event in reversed(tool_events):
+        if event.get("tool") != "create_support_ticket":
+            continue
+        result = event.get("result") or {}
+        if result.get("status") != "confirmation_required":
+            continue
+        raw_args = event.get("args")
+        if not isinstance(raw_args, dict):
+            continue
+        raw_summary = raw_args.get("summary")
+        safe_summary = redact_card_numbers(raw_summary.strip()) if isinstance(raw_summary, str) else ""
+        raw_tx = raw_args.get("transaction_id")
+        safe_tx = raw_tx.strip() if isinstance(raw_tx, str) and raw_tx.strip() else None
+        raw_type = raw_args.get("ticket_type")
+        safe_type = raw_type.strip() if isinstance(raw_type, str) else ""
+        return {
+            "ticket_type": safe_type,
+            "summary": safe_summary,
+            "transaction_id": safe_tx,
+        }
+    return None
 
 
 def trim_message_history(

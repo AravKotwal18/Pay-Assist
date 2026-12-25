@@ -21,7 +21,13 @@ SRC_DIR = Path(__file__).resolve().parents[1]
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from payassist.assistant import GeminiAssistant, ProviderError, build_gemini_generate_fn  # noqa: E402
+from payassist.assistant import (  # noqa: E402
+    GeminiAssistant,
+    ProviderError,
+    build_gemini_generate_fn,
+    execute_tool,
+    extract_pending_ticket,
+)
 from payassist.database import (  # noqa: E402
     DEFAULT_DB_PATH,
     get_failed_payments,
@@ -78,6 +84,10 @@ def main() -> None:
                 options=list(accounts.keys()),
                 format_func=lambda aid: accounts[aid],
             )
+            prev_account_id = st.session_state.get("active_account_id")
+            if prev_account_id is not None and prev_account_id != account_id:
+                st.session_state.pop(f"pending_ticket_{prev_account_id}", None)
+            st.session_state["active_account_id"] = account_id
             year_month = st.text_input("Spending month (YYYY-MM)", value="2026-12")
             st.divider()
             st.caption("All queries and actions are strictly scoped to the selected account.")
@@ -178,6 +188,7 @@ def main() -> None:
             else:
                 history_key = f"chat_history_{account_id}"
                 llm_messages_key = f"llm_messages_{account_id}"
+                pending_key = f"pending_ticket_{account_id}"
                 history: list[dict[str, object]] = st.session_state.setdefault(history_key, [])
                 llm_messages: list[dict[str, object]] = st.session_state.setdefault(
                     llm_messages_key, []
@@ -186,6 +197,7 @@ def main() -> None:
                 if st.button("New conversation", key=f"clear_chat_{account_id}"):
                     st.session_state[history_key] = []
                     st.session_state[llm_messages_key] = []
+                    st.session_state.pop(pending_key, None)
                     history = st.session_state[history_key]
                     llm_messages = st.session_state[llm_messages_key]
 
@@ -196,6 +208,48 @@ def main() -> None:
                         if events:
                             with st.expander("Tool calls used"):
                                 st.json(list(events))
+
+                pending_ticket = st.session_state.get(pending_key)
+                if isinstance(pending_ticket, dict):
+                    with st.container(border=True):
+                        st.warning(
+                            f"Confirm creating support ticket for account `{account_id}`:\n"
+                            f"- **Type:** `{pending_ticket.get('ticket_type', '')}`\n"
+                            f"- **Transaction:** `{pending_ticket.get('transaction_id') or 'None'}`\n"
+                            f"- **Summary:** {pending_ticket.get('summary', '')}"
+                        )
+                        col_confirm, col_cancel = st.columns(2)
+                        if col_confirm.button(
+                            "Confirm Ticket",
+                            key=f"confirm_ticket_{account_id}",
+                            type="primary",
+                        ):
+                            confirmed_args = st.session_state.pop(pending_key, None)
+                            if isinstance(confirmed_args, dict):
+                                result = execute_tool(
+                                    conn=conn,
+                                    account_id=account_id,
+                                    tool_name="create_support_ticket",
+                                    args=confirmed_args,
+                                    allow_write_confirmed=True,
+                                )
+                                if result.get("status") == "ok":
+                                    ticket = result["ticket"]
+                                    confirm_text = (
+                                        f"Created support ticket `{ticket['ticket_id']}` "
+                                        f"(status: `{ticket['status']}`)."
+                                    )
+                                    history.append({"role": "assistant", "text": confirm_text})
+                                    llm_messages.append({"role": "model", "text": confirm_text})
+                                    st.rerun()
+                                else:
+                                    st.error(str(result.get("error", "Could not create ticket.")))
+                        if col_cancel.button("Cancel", key=f"cancel_ticket_{account_id}"):
+                            st.session_state.pop(pending_key, None)
+                            cancel_text = "Support ticket creation was cancelled. No ticket was created."
+                            history.append({"role": "assistant", "text": cancel_text})
+                            llm_messages.append({"role": "model", "text": cancel_text})
+                            st.rerun()
 
                 prompt = st.chat_input("Ask about your transactions, spending, or policies...")
                 if prompt:
@@ -222,6 +276,10 @@ def main() -> None:
                                     "tool_events": list(reply.tool_events),
                                 }
                             )
+                            pending = extract_pending_ticket(reply.tool_events)
+                            if pending is not None:
+                                st.session_state[pending_key] = pending
+                                st.rerun()
                             with st.chat_message("user"):
                                 st.markdown(safe_prompt)
                             with st.chat_message("assistant"):
