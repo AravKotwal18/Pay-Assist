@@ -192,6 +192,7 @@ class ModelTurn:
 
     text: str | None = None
     tool_calls: tuple[ToolCall, ...] = ()
+    raw_content: Any = None
 
 
 @dataclass(frozen=True)
@@ -373,20 +374,39 @@ class GeminiAssistant:
                 self.messages.append({"role": "model", "text": reply_text})
                 return AssistantReply(text=reply_text, tool_events=tuple(tool_events))
 
+            validated_calls: list[tuple[str, dict[str, Any]]] = []
             for call in turn.tool_calls:
-                if not isinstance(call, ToolCall) or not isinstance(call.name, str):
+                if not isinstance(call, ToolCall) or not isinstance(call.name, str) or not call.name.strip():
                     raise ProviderError("Received a malformed tool call from the language model.")
                 safe_args = call.args if isinstance(call.args, dict) else {}
+                validated_calls.append((call.name, safe_args))
+
+            # Preserve the model's function-call turn before appending tool responses,
+            # matching Gemini's required turn sequence.
+            self.messages.append(
+                {
+                    "role": "model_tool_calls",
+                    "tool_calls": [
+                        {"name": name, "args": safe_args} for name, safe_args in validated_calls
+                    ],
+                    "raw_content": turn.raw_content,
+                }
+            )
+
+            turn_responses: list[dict[str, Any]] = []
+            for name, safe_args in validated_calls:
                 result = execute_tool(
                     conn=self.conn,
                     account_id=self.account_id,
-                    tool_name=call.name,
+                    tool_name=name,
                     args=safe_args,
                     allow_write_confirmed=allow_write_confirmed,
                 )
-                event = {"tool": call.name, "args": safe_args, "result": result}
+                event = {"tool": name, "args": safe_args, "result": result}
                 tool_events.append(event)
-                self.messages.append({"role": "tool", **event})
+                turn_responses.append(event)
+
+            self.messages.append({"role": "tool_responses", "responses": turn_responses})
 
         fallback = "I reached the maximum number of tool lookups for this turn. Please rephrase."
         self.messages.append({"role": "model", "text": fallback})
@@ -438,6 +458,36 @@ def build_gemini_generate_fn(
                 contents.append(types.Content(role="user", parts=[types.Part(text=msg["text"])]))
             elif role == "model":
                 contents.append(types.Content(role="model", parts=[types.Part(text=msg["text"])]))
+            elif role == "model_tool_calls":
+                raw_content = msg.get("raw_content")
+                if raw_content is not None:
+                    contents.append(raw_content)
+                else:
+                    contents.append(
+                        types.Content(
+                            role="model",
+                            parts=[
+                                types.Part.from_function_call(
+                                    name=call["name"],
+                                    args=call["args"],
+                                )
+                                for call in msg["tool_calls"]
+                            ],
+                        )
+                    )
+            elif role == "tool_responses":
+                contents.append(
+                    types.Content(
+                        role="user",
+                        parts=[
+                            types.Part.from_function_response(
+                                name=item["tool"],
+                                response=item["result"],
+                            )
+                            for item in msg["responses"]
+                        ],
+                    )
+                )
             elif role == "tool":
                 contents.append(
                     types.Content(
@@ -476,7 +526,11 @@ def build_gemini_generate_fn(
                 calls.append(ToolCall(name=name, args=dict(raw_args) if isinstance(raw_args, dict) else {}))
 
         if calls:
-            return ModelTurn(text=None, tool_calls=tuple(calls))
+            candidates = getattr(response, "candidates", None)
+            raw_content = None
+            if candidates:
+                raw_content = getattr(candidates[0], "content", None)
+            return ModelTurn(text=None, tool_calls=tuple(calls), raw_content=raw_content)
 
         try:
             text = getattr(response, "text", None)
