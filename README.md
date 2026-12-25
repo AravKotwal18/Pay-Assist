@@ -2,7 +2,7 @@
 
 A modular, Python-based AI payment support assistant built around a **deterministic-first architecture**: SQLite and validated Python business rules are the source of truth for balances, transaction statuses, and refund eligibility, while Google Gemini handles natural-language understanding and grounded explanations via allowlisted tool calling.
 
-> **Disclaimer:** PayAssist is a local learning and portfolio project using **entirely synthetic data**. It is not a production banking application and does not process real payments.
+> **Disclaimer:** PayAssist is a local learning and portfolio project using **entirely simulated transaction and account data**. It has **no real PayPal or payment-processor integration**, is not production-ready, and does not process real payments.
 
 ---
 
@@ -23,16 +23,16 @@ flowchart TD
 - **Deterministic logic is the source of truth.** Currency is stored and formatted as **integer minor units (cents)** — never floats — and refund eligibility is enforced strictly in Python.
 - **Zero-trust LLM boundary.** The model receives no raw SQL access, cannot choose or spoof `account_id`, cannot bypass confirmation for write actions, and is bounded to `MAX_TOOL_ROUNDS = 5`.
 - **Clean layer separation.** Database (`database.py`), business rules (`tools.py`), policy retrieval (`policies.py`), guardrails (`guardrails.py`), LLM orchestration (`assistant.py`), CLI (`cli.py`), and Streamlit UI (`app.py`) live in separate modules.
-- **Offline-testable.** All 138 automated tests run without a network connection or live Gemini API key.
+- **Offline-testable.** All 142 automated tests run without a network connection or live Gemini API key.
 
 ---
 
 ## Features
 - **Account Overview & Spending:** View recent transactions, failed payments with reasons, and monthly settled spending (`YYYY-MM`).
 - **Deterministic Refund Eligibility:** Enforces status (`settled` only), account scoping, and a 30-day standard refund window.
-- **Confirmed Support Tickets:** Create refund requests, disputes, failed-payment inquiries, or general tickets only after explicit confirmation.
+- **Confirmed Support Tickets:** Create refund requests, disputes, failed-payment inquiries, or general tickets from the Support Tickets tab, CLI, or directly inside AI Chat via explicit **Confirm / Cancel** buttons.
 - **Local Policy Knowledge Base (RAG):** Searches `policies/*.md` using heading-based chunking, lightweight suffix normalization, domain synonym expansion, and IDF scoring, returning citations (`source`, `section`, `score`).
-- **Optional Google Gemini Chat:** Natural-language chat backed by `google-genai` function calling, safe error handling, request timeouts, and visible tool-call logs.
+- **Optional Google Gemini Chat:** Multi-turn natural-language chat backed by `google-genai` function calling, per-account session memory, safe error handling, request timeouts, and visible tool-call logs.
 - **Dual Interfaces:** Interactive terminal CLI and 5-tab Streamlit web dashboard.
 
 ---
@@ -60,7 +60,7 @@ payassist/
 │   ├── guardrails.py       # Length validation, PAN/secret redaction, pattern checks
 │   ├── policies.py         # Markdown chunking and IDF-based retrieval (RAG)
 │   └── tools.py            # Refund eligibility, ticket creation, money formatting
-├── tests/                  # 138 offline pytest tests (unit, SQL, RAG eval, UI, and AI security)
+├── tests/                  # 142 offline pytest tests (unit, SQL, RAG eval, UI, e2e, security)
 ├── .env.example            # Safe environment template (placeholder values only)
 ├── .gitignore              # Excludes .env, *.db, .venv, caches, and key files
 ├── AGENTS.md               # Engineering guidelines and conventions
@@ -115,7 +115,7 @@ python -m payassist.cli
 pytest -v
 ```
 
-Latest verified result: **`138 passed`** (0 failed, 0 skipped, offline with mocked Gemini responses), including regression, UI, reliability, and RAG evaluation suites (`tests/test_rag_eval.py` at 16/16).
+Latest verified result: **`142 passed`** (0 failed, 0 skipped, offline with mocked Gemini responses), including end-to-end integration tests (`tests/test_e2e_integration.py`) and RAG evaluation (`tests/test_rag_eval.py` at 16/16).
 
 ---
 
