@@ -11,8 +11,11 @@ import os
 import sqlite3
 from typing import Callable
 
+from dotenv import find_dotenv, load_dotenv
+
 from payassist.database import (
     DEFAULT_DB_PATH,
+    DatabaseError,
     get_failed_payments,
     get_monthly_spending,
     get_recent_transactions,
@@ -220,12 +223,17 @@ def run_cli(
             output_fn(f"Error: {exc}")
 
 
-def main() -> None:
-    """CLI entry point using PAYASSIST_DB_PATH (or data/payassist.db)."""
+def main(output_fn: OutputFn = print) -> None:
+    """CLI entry point loading ``.env`` and using ``PAYASSIST_DB_PATH``."""
+    load_dotenv(find_dotenv(usecwd=True))
     db_path = os.getenv("PAYASSIST_DB_PATH", str(DEFAULT_DB_PATH))
-    conn = setup_database(db_path)
     try:
-        run_cli(conn)
+        conn = setup_database(db_path)
+    except DatabaseError as exc:
+        output_fn(f"Database error: {exc}")
+        return
+    try:
+        run_cli(conn, output_fn=output_fn)
     finally:
         conn.close()
 

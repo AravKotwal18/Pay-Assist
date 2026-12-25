@@ -30,6 +30,7 @@ from payassist.assistant import (  # noqa: E402
 )
 from payassist.database import (  # noqa: E402
     DEFAULT_DB_PATH,
+    DatabaseError,
     get_failed_payments,
     get_monthly_spending,
     get_recent_transactions,
@@ -69,7 +70,11 @@ def main() -> None:
     st.caption("Deterministic SQLite & business rules · Local policy RAG · Optional Gemini chat")
 
     db_path = os.getenv("PAYASSIST_DB_PATH", str(DEFAULT_DB_PATH))
-    conn = setup_database(db_path)
+    try:
+        conn = setup_database(db_path)
+    except (DatabaseError, ValueError) as exc:
+        st.error(str(exc))
+        return
 
     try:
         rows = conn.execute(
@@ -291,6 +296,8 @@ def main() -> None:
                             st.error(str(exc))
                         except Exception:
                             st.error("An unexpected error occurred. Please try again.")
+    except DatabaseError as exc:
+        st.error(str(exc))
     finally:
         conn.close()
 

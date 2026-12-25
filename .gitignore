@@ -30,6 +30,10 @@ data/*.db
 *.log
 tmp/
 
+# Archives and exports
+*.zip
+*.tar.gz
+
 # IDE and OS files
 .vscode/
 .idea/

@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Callable
 
 from payassist.database import (
+    DatabaseError,
     get_failed_payments,
     get_monthly_spending,
     get_recent_transactions,
@@ -338,7 +339,7 @@ def execute_tool(
 
     except ConfirmationRequiredError as exc:
         return {"status": "confirmation_required", "message": str(exc)}
-    except (KeyError, ValueError, LookupError, TypeError) as exc:
+    except (KeyError, ValueError, LookupError, TypeError, DatabaseError) as exc:
         return {"status": "error", "error": str(exc)}
 
 

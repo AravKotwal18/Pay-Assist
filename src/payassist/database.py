@@ -12,6 +12,7 @@ All currency amounts are stored and calculated as integer minor units
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 from pathlib import Path
@@ -20,6 +21,22 @@ from typing import Any
 DEFAULT_DB_PATH = Path("data/payassist.db")
 MAX_LIMIT = 50
 _YEAR_MONTH_PATTERN = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+logger = logging.getLogger(__name__)
+
+
+class DatabaseError(RuntimeError):
+    """Safe, user-facing database error that hides internal paths and tracebacks."""
+
+
+def _safe_sqlite_message(exc: sqlite3.Error) -> str:
+    msg = str(exc).lower()
+    if "locked" in msg or "busy" in msg:
+        return "The payment database is temporarily busy or locked. Please try again."
+    if "not a database" in msg or "malformed" in msg or "corrupt" in msg:
+        return "The payment database file is corrupted or unreadable."
+    if "unable to open" in msg or "readonly" in msg or "permission" in msg:
+        return "The payment database could not be accessed."
+    return "A database error occurred while accessing payment records."
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -102,42 +119,60 @@ def connect(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
         if not str(db_path).strip():
             raise ValueError("db_path must not be empty")
         path = Path(db_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            logger.exception("Failed to create database directory")
+            raise DatabaseError("The payment database directory could not be created.") from None
         target = str(path)
     else:
         target = ":memory:"
 
-    conn = sqlite3.connect(target)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON;")
-    return conn
+    try:
+        conn = sqlite3.connect(target)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        return conn
+    except sqlite3.Error as exc:
+        logger.exception("Failed to connect to SQLite database")
+        raise DatabaseError(_safe_sqlite_message(exc)) from None
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
     """Create the database tables and indexes if they do not exist."""
-    conn.executescript(SCHEMA_SQL)
-    conn.commit()
+    try:
+        conn.executescript(SCHEMA_SQL)
+        conn.commit()
+    except sqlite3.Error as exc:
+        logger.exception("Failed to initialize SQLite schema")
+        raise DatabaseError(_safe_sqlite_message(exc)) from None
 
 
 def seed_database(conn: sqlite3.Connection) -> None:
     """Insert synthetic accounts and transactions idempotently."""
-    with conn:
-        conn.executemany(
-            """
-            INSERT OR IGNORE INTO accounts
-                (account_id, full_name, email, currency, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            SEED_ACCOUNTS,
-        )
-        conn.executemany(
-            """
-            INSERT OR IGNORE INTO transactions
-                (transaction_id, account_id, amount_cents, currency, status, merchant, timestamp, failure_reason)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            SEED_TRANSACTIONS,
-        )
+    try:
+        with conn:
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO accounts
+                    (account_id, full_name, email, currency, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                SEED_ACCOUNTS,
+            )
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO transactions
+                    (transaction_id, account_id, amount_cents, currency, status, merchant, timestamp, failure_reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                SEED_TRANSACTIONS,
+            )
+    except sqlite3.IntegrityError:
+        raise
+    except sqlite3.Error as exc:
+        logger.exception("Failed to seed SQLite database")
+        raise DatabaseError(_safe_sqlite_message(exc)) from None
 
 
 def setup_database(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
@@ -177,25 +212,29 @@ def get_recent_transactions(
     """Return the most recent transactions for a single account."""
     _validate_account_id(account_id)
     _validate_positive_limit(limit)
-    cursor = conn.execute(
-        """
-        SELECT
-            transaction_id,
-            account_id,
-            amount_cents,
-            currency,
-            status,
-            merchant,
-            timestamp,
-            failure_reason
-        FROM transactions
-        WHERE account_id = ?
-        ORDER BY timestamp DESC
-        LIMIT ?
-        """,
-        (account_id, limit),
-    )
-    return _rows_to_dicts(cursor.fetchall())
+    try:
+        cursor = conn.execute(
+            """
+            SELECT
+                transaction_id,
+                account_id,
+                amount_cents,
+                currency,
+                status,
+                merchant,
+                timestamp,
+                failure_reason
+            FROM transactions
+            WHERE account_id = ?
+            ORDER BY timestamp DESC
+            LIMIT ?
+            """,
+            (account_id, limit),
+        )
+        return _rows_to_dicts(cursor.fetchall())
+    except sqlite3.Error as exc:
+        logger.exception("Failed to query recent transactions for account_id=%s", account_id)
+        raise DatabaseError(_safe_sqlite_message(exc)) from None
 
 
 def get_failed_payments(
@@ -206,26 +245,30 @@ def get_failed_payments(
     """Return failed payment transactions for a single account."""
     _validate_account_id(account_id)
     _validate_positive_limit(limit)
-    cursor = conn.execute(
-        """
-        SELECT
-            transaction_id,
-            account_id,
-            amount_cents,
-            currency,
-            status,
-            merchant,
-            timestamp,
-            failure_reason
-        FROM transactions
-        WHERE account_id = ?
-          AND status = 'failed'
-        ORDER BY timestamp DESC
-        LIMIT ?
-        """,
-        (account_id, limit),
-    )
-    return _rows_to_dicts(cursor.fetchall())
+    try:
+        cursor = conn.execute(
+            """
+            SELECT
+                transaction_id,
+                account_id,
+                amount_cents,
+                currency,
+                status,
+                merchant,
+                timestamp,
+                failure_reason
+            FROM transactions
+            WHERE account_id = ?
+              AND status = 'failed'
+            ORDER BY timestamp DESC
+            LIMIT ?
+            """,
+            (account_id, limit),
+        )
+        return _rows_to_dicts(cursor.fetchall())
+    except sqlite3.Error as exc:
+        logger.exception("Failed to query failed payments for account_id=%s", account_id)
+        raise DatabaseError(_safe_sqlite_message(exc)) from None
 
 
 def get_monthly_spending(
@@ -240,19 +283,23 @@ def get_monthly_spending(
     """
     _validate_account_id(account_id)
     _validate_year_month(year_month)
-    cursor = conn.execute(
-        """
-        SELECT
-            COUNT(*) AS transaction_count,
-            COALESCE(SUM(amount_cents), 0) AS total_cents
-        FROM transactions
-        WHERE account_id = ?
-          AND status = 'settled'
-          AND strftime('%Y-%m', timestamp) = ?
-        """,
-        (account_id, year_month),
-    )
-    row = cursor.fetchone()
+    try:
+        cursor = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS transaction_count,
+                COALESCE(SUM(amount_cents), 0) AS total_cents
+            FROM transactions
+            WHERE account_id = ?
+              AND status = 'settled'
+              AND strftime('%Y-%m', timestamp) = ?
+            """,
+            (account_id, year_month),
+        )
+        row = cursor.fetchone()
+    except sqlite3.Error as exc:
+        logger.exception("Failed to query monthly spending for account_id=%s", account_id)
+        raise DatabaseError(_safe_sqlite_message(exc)) from None
     return {
         "account_id": account_id,
         "year_month": year_month,
@@ -268,24 +315,28 @@ def get_transaction_by_id(
 ) -> dict[str, Any] | None:
     """Return a single transaction scoped to ``account_id``, or ``None`` if not found."""
     _validate_account_id(account_id)
-    cursor = conn.execute(
-        """
-        SELECT
-            transaction_id,
-            account_id,
-            amount_cents,
-            currency,
-            status,
-            merchant,
-            timestamp,
-            failure_reason
-        FROM transactions
-        WHERE account_id = ?
-          AND transaction_id = ?
-        """,
-        (account_id, transaction_id),
-    )
-    row = cursor.fetchone()
+    try:
+        cursor = conn.execute(
+            """
+            SELECT
+                transaction_id,
+                account_id,
+                amount_cents,
+                currency,
+                status,
+                merchant,
+                timestamp,
+                failure_reason
+            FROM transactions
+            WHERE account_id = ?
+              AND transaction_id = ?
+            """,
+            (account_id, transaction_id),
+        )
+        row = cursor.fetchone()
+    except sqlite3.Error as exc:
+        logger.exception("Failed to look up transaction for account_id=%s", account_id)
+        raise DatabaseError(_safe_sqlite_message(exc)) from None
     return dict(row) if row is not None else None
 
 
@@ -299,32 +350,38 @@ def insert_support_ticket(
     created_at: str,
 ) -> dict[str, Any]:
     """Insert a new support ticket and return the stored record."""
-    with conn:
-        conn.execute(
+    try:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO support_tickets
+                    (ticket_id, account_id, transaction_id, ticket_type, status, summary, created_at)
+                VALUES (?, ?, ?, ?, 'open', ?, ?)
+                """,
+                (ticket_id, account_id, transaction_id, ticket_type, summary, created_at),
+            )
+        cursor = conn.execute(
             """
-            INSERT INTO support_tickets
-                (ticket_id, account_id, transaction_id, ticket_type, status, summary, created_at)
-            VALUES (?, ?, ?, ?, 'open', ?, ?)
+            SELECT
+                ticket_id,
+                account_id,
+                transaction_id,
+                ticket_type,
+                status,
+                summary,
+                created_at
+            FROM support_tickets
+            WHERE ticket_id = ?
+              AND account_id = ?
             """,
-            (ticket_id, account_id, transaction_id, ticket_type, summary, created_at),
+            (ticket_id, account_id),
         )
-    cursor = conn.execute(
-        """
-        SELECT
-            ticket_id,
-            account_id,
-            transaction_id,
-            ticket_type,
-            status,
-            summary,
-            created_at
-        FROM support_tickets
-        WHERE ticket_id = ?
-          AND account_id = ?
-        """,
-        (ticket_id, account_id),
-    )
-    return dict(cursor.fetchone())
+        return dict(cursor.fetchone())
+    except sqlite3.IntegrityError:
+        raise
+    except sqlite3.Error as exc:
+        logger.exception("Failed to insert support ticket for account_id=%s", account_id)
+        raise DatabaseError(_safe_sqlite_message(exc)) from None
 
 
 def get_support_tickets(
@@ -335,21 +392,25 @@ def get_support_tickets(
     """Return the most recent support tickets for a single account."""
     _validate_account_id(account_id)
     _validate_positive_limit(limit)
-    cursor = conn.execute(
-        """
-        SELECT
-            ticket_id,
-            account_id,
-            transaction_id,
-            ticket_type,
-            status,
-            summary,
-            created_at
-        FROM support_tickets
-        WHERE account_id = ?
-        ORDER BY created_at DESC
-        LIMIT ?
-        """,
-        (account_id, limit),
-    )
-    return _rows_to_dicts(cursor.fetchall())
+    try:
+        cursor = conn.execute(
+            """
+            SELECT
+                ticket_id,
+                account_id,
+                transaction_id,
+                ticket_type,
+                status,
+                summary,
+                created_at
+            FROM support_tickets
+            WHERE account_id = ?
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (account_id, limit),
+        )
+        return _rows_to_dicts(cursor.fetchall())
+    except sqlite3.Error as exc:
+        logger.exception("Failed to query support tickets for account_id=%s", account_id)
+        raise DatabaseError(_safe_sqlite_message(exc)) from None
