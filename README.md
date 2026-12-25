@@ -2,7 +2,25 @@
 
 A modular, Python-based AI payment support assistant built around a **deterministic-first architecture**: SQLite and validated Python business rules are the source of truth for balances, transaction statuses, and refund eligibility, while Google Gemini handles natural-language understanding and grounded explanations via allowlisted tool calling.
 
-> **Disclaimer:** PayAssist is a local learning and portfolio project using **entirely simulated transaction and account data**. It has **no real PayPal or payment-processor integration**, is not production-ready, and does not process real payments.
+> **Important Disclosures:**
+> - **Simulated data only:** All accounts, merchants, and transactions are synthetic. PayAssist has **no real PayPal or payment-processor integration** and does not process real payments or refunds.
+> - **Demo-only authentication:** Account switching in the sidebar and CLI is a demo selector, not production user authentication.
+> - **Not production-ready:** Built as an educational, security-audited portfolio project.
+
+---
+
+## Problem Statement
+Naive AI support chatbots often send user questions directly to an LLM, which can hallucinate account balances, invent refund policies, leak data across accounts, or trigger unintended state changes. **PayAssist** solves this by placing deterministic Python and parameterized SQL behind an allowlisted tool-calling boundary, grounding policy answers in local Markdown retrieval, and gating write operations behind explicit user confirmation.
+
+---
+
+## Key Features
+- **Account Overview & Spending:** View recent transactions, failed payments with failure reasons (`insufficient_funds`, `card_expired`, `suspected_fraud`), and monthly settled spending (`YYYY-MM`) stored in integer cents.
+- **Deterministic Refund Eligibility:** Enforces status (`settled` only), account scoping, and a 30-day standard refund window.
+- **Confirmed Support Tickets:** Create refund requests, disputes, failed-payment inquiries, or general tickets from the Support Tickets tab, CLI, or directly inside AI Chat via explicit **Confirm Ticket / Cancel** buttons.
+- **Local Policy Knowledge Base (RAG):** Searches `policies/*.md` using heading-based chunking, suffix normalization, domain synonym expansion, and IDF scoring, returning citations (`source`, `section`, `score`).
+- **Optional Google Gemini Chat:** Multi-turn natural-language chat backed by `google-genai` function calling, per-account session memory, sanitized error handling, request timeouts, and visible tool-call logs.
+- **Dual Interfaces:** Interactive terminal CLI and 5-tab Streamlit web dashboard.
 
 ---
 
@@ -19,21 +37,9 @@ flowchart TD
     Tools --> Confirm["Explicit Confirmation Gate (Write Actions)"]
 ```
 
-### Core Design Principles
-- **Deterministic logic is the source of truth.** Currency is stored and formatted as **integer minor units (cents)** — never floats — and refund eligibility is enforced strictly in Python.
-- **Zero-trust LLM boundary.** The model receives no raw SQL access, cannot choose or spoof `account_id`, cannot bypass confirmation for write actions, and is bounded to `MAX_TOOL_ROUNDS = 5`.
+- **Deterministic logic is the source of truth.** Currency is stored and formatted as integer minor units (cents), never floats.
+- **Zero-trust LLM boundary.** The model receives no raw SQL access, cannot choose or spoof `account_id`, cannot self-confirm writes, and is bounded to `MAX_TOOL_ROUNDS = 5`.
 - **Clean layer separation.** Database (`database.py`), business rules (`tools.py`), policy retrieval (`policies.py`), guardrails (`guardrails.py`), LLM orchestration (`assistant.py`), CLI (`cli.py`), and Streamlit UI (`app.py`) live in separate modules.
-- **Offline-testable.** All 142 automated tests run without a network connection or live Gemini API key.
-
----
-
-## Features
-- **Account Overview & Spending:** View recent transactions, failed payments with reasons, and monthly settled spending (`YYYY-MM`).
-- **Deterministic Refund Eligibility:** Enforces status (`settled` only), account scoping, and a 30-day standard refund window.
-- **Confirmed Support Tickets:** Create refund requests, disputes, failed-payment inquiries, or general tickets from the Support Tickets tab, CLI, or directly inside AI Chat via explicit **Confirm / Cancel** buttons.
-- **Local Policy Knowledge Base (RAG):** Searches `policies/*.md` using heading-based chunking, lightweight suffix normalization, domain synonym expansion, and IDF scoring, returning citations (`source`, `section`, `score`).
-- **Optional Google Gemini Chat:** Multi-turn natural-language chat backed by `google-genai` function calling, per-account session memory, safe error handling, request timeouts, and visible tool-call logs.
-- **Dual Interfaces:** Interactive terminal CLI and 5-tab Streamlit web dashboard.
 
 ---
 
@@ -43,14 +49,15 @@ flowchart TD
 - **LLM SDK:** `google-genai` (Gemini API, optional at runtime)
 - **Web UI:** Streamlit
 - **Config:** `python-dotenv`
-- **Testing:** `pytest` (unit, CLI, RAG, SQL, and AI security regression tests)
+- **Testing:** `pytest` (unit, SQL, RAG eval, UI, e2e, and AI security regression tests)
 
 ---
 
-## Project Structure
+## Project Directory Structure
 
 ```text
 payassist/
+├── data/                   # Local SQLite database directory (*.db gitignored)
 ├── policies/               # Markdown policy docs (refunds, disputes, failed payments)
 ├── src/payassist/
 │   ├── app.py              # Streamlit web interface (presentation layer only)
@@ -58,12 +65,13 @@ payassist/
 │   ├── cli.py              # Interactive rule-based CLI prototype
 │   ├── database.py         # SQLite schema, synthetic seed data, parameterized queries
 │   ├── guardrails.py       # Length validation, PAN/secret redaction, pattern checks
-│   ├── policies.py         # Markdown chunking and IDF-based retrieval (RAG)
+│   ├── policies.py         # Markdown chunking, synonym expansion, IDF retrieval (RAG)
 │   └── tools.py            # Refund eligibility, ticket creation, money formatting
-├── tests/                  # 142 offline pytest tests (unit, SQL, RAG eval, UI, e2e, security)
+├── tests/                  # 142 offline pytest tests
 ├── .env.example            # Safe environment template (placeholder values only)
-├── .gitignore              # Excludes .env, *.db, .venv, caches, and key files
+├── .gitignore              # Excludes .env, *.db, .venv, caches, zips, and key files
 ├── AGENTS.md               # Engineering guidelines and conventions
+├── LICENSE                 # Repository license
 ├── README.md               # Project documentation
 └── requirements.txt        # Pinned minimal dependencies
 ```
@@ -73,7 +81,7 @@ payassist/
 ## Installation
 
 ```powershell
-git clone <your-repo-url>
+git clone https://github.com/AravKotwal18/Pay-Assist.git
 cd "Pay Assist"
 
 python -m venv .venv
@@ -81,24 +89,24 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-## Environment Configuration
+## `.env` Configuration
 
-Copy the template and optionally add your Gemini API key:
+Copy the template to `.env` (already ignored by `.gitignore`):
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-Variables in `.env`:
+Variables:
 - `PAYASSIST_ENV` — environment name (default: `development`)
 - `PAYASSIST_DB_PATH` — path to local SQLite DB (default: `data/payassist.db`)
 - `LLM_PROVIDER` — provider name (`gemini`)
 - `LLM_MODEL` — Gemini model (default: `gemini-2.5-flash`)
-- `LLM_API_KEY` — optional Google AI Studio key for the **AI Chat (Gemini)** tab (never commit `.env`)
+- `LLM_API_KEY` *(or `GEMINI_API_KEY`)* — required only for live **AI Chat (Gemini)**; all other CLI and Streamlit features work offline without it.
 
 ## Running the Application
 
-**Streamlit web UI** (works offline except for the optional AI Chat tab):
+**Streamlit web UI:**
 ```powershell
 streamlit run src/payassist/app.py
 ```
@@ -115,29 +123,46 @@ python -m payassist.cli
 pytest -v
 ```
 
-Latest verified result: **`142 passed`** (0 failed, 0 skipped, offline with mocked Gemini responses), including end-to-end integration tests (`tests/test_e2e_integration.py`) and RAG evaluation (`tests/test_rag_eval.py` at 16/16).
+Latest verified result: **`142 passed`** (`0 failed`, `0 skipped`, offline with mocked Gemini responses).
 
 ---
 
-## Security Considerations
-- **Parameterized SQL:** All database queries use `?` placeholders; `limit` and `account_id` are validated and bounded (`MAX_LIMIT = 50`).
-- **Schema constraints:** Foreign keys (`ON DELETE RESTRICT`) and cross-column `CHECK` constraints enforce data integrity (e.g., failed payments require a `failure_reason`).
-- **Secret & PII handling:** `.env`, local databases, and key files are gitignored. Card-like digit sequences are masked in chat inputs and ticket summaries. API-key-like patterns (`AIza...`, `Bearer ...`) are scrubbed from model replies and provider errors.
-- **Provider error sanitization:** Gemini auth, permission, rate-limit, and timeout errors are mapped to safe `ProviderError` messages without exposing keys or raw stack traces.
-- **Indirect prompt injection hygiene:** Policy search results are tagged as `untrusted_reference_document`, scanned for suspicious instructions (`injection_warning`), and protected against symlink escapes outside `policies/`.
-- **Write confirmation:** Creating a support ticket requires explicit confirmation (`confirmed=True`) and cannot be self-approved by the LLM.
+## Example Use Cases
+1. *"Show my recent transactions"* → Gemini calls `get_recent_transactions` scoped to the active `account_id` and returns formatted amounts.
+2. *"Why did my StreamBox Plus payment fail?"* → Assistant combines `get_failed_payments` (`card_expired`) with `search_policies` (`failed_payments.md`).
+3. *"Can I get a refund for txn_1006?"* → Deterministic 30-day settled-status check (`check_refund_eligibility`) + `refunds.md` policy citation.
+4. *"Open a support ticket for txn_1006"* → Assistant proposes a ticket (`confirmation_required`); no row is written until the user clicks **Confirm Ticket**.
 
-## Known Limitations
-- **No real user authentication:** Account selection in the sidebar and CLI is a demo switcher, not login-based authorization. Queries are scoped by `account_id` at the data layer, not by verified user sessions.
-- **Synthetic dataset:** Contains 2 fake accounts and 12 fake transactions for local testing.
-- **Lexical + Synonym RAG:** Uses IDF-weighted lexical matching with lightweight domain synonym expansion rather than FAISS or vector embeddings (sufficient for the current 8-section policy corpus; embeddings/FAISS can be added if the knowledge base grows substantially).
-- **Mocked LLM security tests:** Automated tests verify deterministic application-level protections, not adaptive jailbreak resistance of a live deployed model.
-- **Single-turn Streamlit chat context:** Each message in the AI Chat tab currently initializes a fresh `GeminiAssistant` turn while keeping display history in `st.session_state`.
-- **Offline dependency check:** Automated security audit ran offline without live PyPI CVE scanning (`pip-audit`).
+---
+
+## Security Controls
+- **Parameterized SQL:** All database queries use `?` placeholders; `limit` and `account_id` are validated and bounded (`MAX_LIMIT = 50`).
+- **Schema integrity:** Foreign keys (`ON DELETE RESTRICT`) and cross-column `CHECK` constraints enforce valid statuses and failure reasons.
+- **Secret & PII redaction:** `.env`, local databases, key files, and `.zip` archives are gitignored. Card-like digit sequences (13–19 digits) are masked in chat inputs, pending confirmations, and ticket summaries; API keys (`AIza...`), `x-goog-api-key`, and `Bearer` tokens are scrubbed from outputs and error messages.
+- **Sanitized errors:** Gemini provider failures (`ProviderError`) and SQLite errors (`DatabaseError`) hide internal paths, keys, and raw tracebacks from the UI.
+- **Untrusted RAG hygiene:** Policy results are tagged `untrusted_reference_document`, flagged if suspicious text is detected, and cannot authorize or trigger tool execution.
+- **Write confirmation:** Ticket creation requires explicit host confirmation (`confirmed=True`) and clears pending state on completion, cancellation, or account switching.
 
 ### Application-Level Tests vs. Live-Model Red-Team Evaluation
-- **What the automated test suite verifies (offline tests):** Deterministic application-level controls — parameterized SQL, strict tool argument types/bounds, trusted `account_id` and `confirmed` injection, card/secret redaction, untrusted RAG tagging, and malformed Gemini SDK response handling using mocks.
-- **What requires a separate live-model evaluation:** Measuring how a deployed Gemini model resists adaptive, paraphrased, or multi-turn social-engineering prompt injections. Automated unit tests do not claim complete prompt-injection immunity or production-grade account security.
+- **What the automated test suite verifies (142 offline tests):** Deterministic application-level controls using mocked Gemini responses.
+- **What is not verified by unit tests:** Adaptive prompt-injection resistance of a live deployed LLM, and live Gemini API connectivity when no API key is configured.
+
+---
+
+## Current Limitations
+- **Simulated data only:** No real PayPal or payment-processor integration.
+- **Demo-only authentication:** Account switching is a demo selector, not verified login sessions.
+- **Live Gemini verification status:** Not verified against the live Gemini API in this environment because no `LLM_API_KEY` / `GEMINI_API_KEY` is configured in `.env`.
+- **Lexical + synonym RAG:** Uses IDF-weighted lexical matching with domain synonym expansion rather than FAISS or vector embeddings.
+- **In-memory chat history:** Streamlit `st.session_state` preserves conversation turns during a browser session, not across full server restarts.
+- **Offline dependency check:** No live PyPI CVE scan (`pip-audit`) was run in the offline environment.
+
+## Release Checklist
+- [x] `.env.example` contains placeholders only (no real secrets)
+- [x] `.gitignore` excludes `.env`, `*.db`, `.venv/`, caches, and `*.zip`
+- [x] All 142 offline `pytest` tests pass (`0 failed`, `0 skipped`)
+- [x] CLI and Streamlit (`AppTest` across 5 tabs) verified
+- [ ] Live Gemini smoke tests (Tests A–E) — **manual step:** add `LLM_API_KEY` in `.env` and test in the **AI Chat (Gemini)** tab
 
 ## Screenshots
-*(Add screenshots of the Overview, Refund Check, Policy Search, and AI Chat tabs here before publishing.)*
+*(Add screenshots of the Overview, Refund Check, Policy Search, and AI Chat tabs here before publishing a tagged GitHub release.)*
