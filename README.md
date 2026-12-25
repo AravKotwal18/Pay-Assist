@@ -23,7 +23,7 @@ flowchart TD
 - **Deterministic logic is the source of truth.** Currency is stored and formatted as **integer minor units (cents)** — never floats — and refund eligibility is enforced strictly in Python.
 - **Zero-trust LLM boundary.** The model receives no raw SQL access, cannot choose or spoof `account_id`, cannot bypass confirmation for write actions, and is bounded to `MAX_TOOL_ROUNDS = 5`.
 - **Clean layer separation.** Database (`database.py`), business rules (`tools.py`), policy retrieval (`policies.py`), guardrails (`guardrails.py`), LLM orchestration (`assistant.py`), CLI (`cli.py`), and Streamlit UI (`app.py`) live in separate modules.
-- **Offline-testable.** All 70 automated tests run without a network connection or live Gemini API key.
+- **Offline-testable.** All 104 automated tests run without a network connection or live Gemini API key.
 
 ---
 
@@ -60,7 +60,7 @@ payassist/
 │   ├── guardrails.py       # Length validation, PAN/secret redaction, pattern checks
 │   ├── policies.py         # Markdown chunking and IDF-based retrieval (RAG)
 │   └── tools.py            # Refund eligibility, ticket creation, money formatting
-├── tests/                  # 70 offline pytest tests (including security regression suite)
+├── tests/                  # 104 offline pytest tests (unit, SQL, RAG, and AI security hardening)
 ├── .env.example            # Safe environment template (placeholder values only)
 ├── .gitignore              # Excludes .env, *.db, .venv, caches, and key files
 ├── AGENTS.md               # Engineering guidelines and conventions
@@ -115,7 +115,7 @@ python -m payassist.cli
 pytest -v
 ```
 
-Latest verified result: **`70 passed`** (0 failed, 0 skipped, offline with mocked Gemini responses).
+Latest verified result: **`104 passed`** (0 failed, 0 skipped, offline with mocked Gemini responses), including regression and hardening tests in `tests/test_security.py` and `tests/test_security_hardening.py` for paraphrased/role-spoofed prompt injections, untrusted RAG non-execution, strict tool argument validation, PAN/secret redaction, and malformed Gemini SDK responses.
 
 ---
 
