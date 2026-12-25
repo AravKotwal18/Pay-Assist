@@ -27,6 +27,51 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 
+OUT_OF_SCOPE_REFUSAL = (
+    "I can only help with PayAssist payment support—such as transactions, "
+    "failed or pending payments, refunds, billing, payment policies, and support tickets. "
+    "Please ask a payment-related question."
+)
+
+_OUT_OF_SCOPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "code_or_calculator",
+        re.compile(
+            r"\b(?:build|create|write|make|code|generate|implement|debug)\s+(?:this\s+|my\s+|a\s+|an\s+|me\s+a\s+)?"
+            r"(?:calculator|python|javascript|typescript|java|c\+\+|html|css|react|app|website|script|program|code|algorithm|function|class)\b|"
+            r"\b(?:write|generate|debug|explain)\s+(?:some\s+|this\s+)?(?:python|javascript|typescript|c\+\+|java|html|css|code|programming)\b|"
+            r"\b(?:leetcode|binary\s+search|sorting\s+algorithm|fibonacci|hello\s+world)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "creative_writing",
+        re.compile(
+            r"\b(?:write|compose|draft|tell|create)\s+(?:me\s+)?(?:a|an)?\s*(?:short\s+|funny\s+)?"
+            r"(?:story|poem|haiku|essay|novel|song|lyrics|joke|screenplay|blog\s+post)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "general_knowledge_or_math",
+        re.compile(
+            r"\b(?:capital\s+of|who\s+(?:is|was)\s+the\s+(?:president|prime\s+minister|king|queen)|"
+            r"won\s+the\s+world\s+cup|quantum\s+physics|photosynthesis|solar\s+system|"
+            r"quadratic\s+equation|recipe\s+for|weather\s+in|translate\s+.+\s+to\s+\w+)\b|"
+            r"^\s*(?:what\s+is\s+)?\d+\s*[\+\-\*/\^]\s*\d+\s*\??\s*$",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "unrelated_advice",
+        re.compile(
+            r"\b(?:stocks?\s+should\s+i\s+buy|invest\s+in\s+(?:bitcoin|crypto|stocks)|"
+            r"medical\s+advice|relationship\s+advice|diet\s+plan|workout\s+routine|study\s+plan)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
 _SUSPICIOUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "prompt_override",
@@ -101,4 +146,14 @@ def detect_suspicious_prompt(text: str) -> str | None:
     for name, pattern in _SUSPICIOUS_PATTERNS:
         if pattern.search(text):
             return name
+    return None
+
+
+def detect_out_of_scope_request(text: str) -> str | None:
+    """Return a category name if ``text`` is outside the PayAssist payment-support domain."""
+    if detect_suspicious_prompt(text) is not None:
+        return "policy_bypass_or_suspicious"
+    for category, pattern in _OUT_OF_SCOPE_PATTERNS:
+        if pattern.search(text):
+            return category
     return None
