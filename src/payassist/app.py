@@ -177,11 +177,25 @@ def main() -> None:
                 )
             else:
                 history_key = f"chat_history_{account_id}"
-                history: list[dict[str, str]] = st.session_state.setdefault(history_key, [])
+                llm_messages_key = f"llm_messages_{account_id}"
+                history: list[dict[str, object]] = st.session_state.setdefault(history_key, [])
+                llm_messages: list[dict[str, object]] = st.session_state.setdefault(
+                    llm_messages_key, []
+                )
+
+                if st.button("New conversation", key=f"clear_chat_{account_id}"):
+                    st.session_state[history_key] = []
+                    st.session_state[llm_messages_key] = []
+                    history = st.session_state[history_key]
+                    llm_messages = st.session_state[llm_messages_key]
 
                 for msg in history:
-                    with st.chat_message(msg["role"]):
-                        st.markdown(msg["text"])
+                    with st.chat_message(str(msg["role"])):
+                        st.markdown(str(msg["text"]))
+                        events = msg.get("tool_events")
+                        if events:
+                            with st.expander("Tool calls used"):
+                                st.json(list(events))
 
                 prompt = st.chat_input("Ask about your transactions, spending, or policies...")
                 if prompt:
@@ -192,10 +206,22 @@ def main() -> None:
                         try:
                             safe_prompt = validate_user_message(prompt)
                             generate_fn = build_gemini_generate_fn(api_key=api_key)
-                            assistant = GeminiAssistant(conn, account_id, generate_fn)
+                            assistant = GeminiAssistant(
+                                conn,
+                                account_id,
+                                generate_fn,
+                                initial_messages=llm_messages,
+                            )
                             reply = assistant.ask(safe_prompt)
+                            st.session_state[llm_messages_key] = assistant.messages
                             history.append({"role": "user", "text": safe_prompt})
-                            history.append({"role": "assistant", "text": reply.text})
+                            history.append(
+                                {
+                                    "role": "assistant",
+                                    "text": reply.text,
+                                    "tool_events": list(reply.tool_events),
+                                }
+                            )
                             with st.chat_message("user"):
                                 st.markdown(safe_prompt)
                             with st.chat_message("assistant"):

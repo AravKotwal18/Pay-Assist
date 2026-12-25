@@ -33,6 +33,7 @@ from payassist.tools import (
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 MAX_TOOL_ROUNDS = 5
+MAX_HISTORY_MESSAGES = 20
 
 
 class ProviderError(RuntimeError):
@@ -336,6 +337,23 @@ def execute_tool(
         return {"status": "error", "error": str(exc)}
 
 
+def trim_message_history(
+    messages: list[dict[str, Any]],
+    max_messages: int = MAX_HISTORY_MESSAGES,
+) -> list[dict[str, Any]]:
+    """Keep at most ``max_messages`` while always starting on a ``user`` turn.
+
+    Starting on a ``user`` turn guarantees that trimming never splits a
+    ``model_tool_calls`` / ``tool_responses`` pair.
+    """
+    if max_messages < 1 or not messages:
+        return []
+    trimmed = list(messages[-max_messages:])
+    while trimmed and trimmed[0].get("role") != "user":
+        trimmed.pop(0)
+    return trimmed
+
+
 class GeminiAssistant:
     """Orchestrates multi-step tool calling between a user and Gemini."""
 
@@ -345,12 +363,18 @@ class GeminiAssistant:
         account_id: int,
         generate_fn: GenerateFn,
         max_tool_rounds: int = MAX_TOOL_ROUNDS,
+        initial_messages: list[dict[str, Any]] | None = None,
+        max_history_messages: int = MAX_HISTORY_MESSAGES,
     ) -> None:
         self.conn = conn
         self.account_id = account_id
         self.generate_fn = generate_fn
         self.max_tool_rounds = max_tool_rounds
-        self.messages: list[dict[str, Any]] = []
+        self.max_history_messages = max_history_messages
+        self.messages: list[dict[str, Any]] = trim_message_history(
+            list(initial_messages or []),
+            max_messages=max_history_messages,
+        )
 
     def ask(
         self,
@@ -372,6 +396,7 @@ class GeminiAssistant:
                 raw_text = turn.text if isinstance(turn.text, str) else ""
                 reply_text = redact_secrets(raw_text.strip()) or "I could not generate a response."
                 self.messages.append({"role": "model", "text": reply_text})
+                self.messages = trim_message_history(self.messages, self.max_history_messages)
                 return AssistantReply(text=reply_text, tool_events=tuple(tool_events))
 
             validated_calls: list[tuple[str, dict[str, Any]]] = []
