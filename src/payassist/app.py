@@ -1,0 +1,215 @@
+"""Streamlit web interface for PayAssist.
+
+This module is strictly a presentation layer: all data access, business rules,
+policy retrieval, guardrails, and Gemini tool calling live in their own modules.
+
+Run locally with:
+    streamlit run src/payassist/app.py
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+from dotenv import load_dotenv
+import streamlit as st
+
+# Ensure ``src`` is importable when launched via ``streamlit run src/payassist/app.py``.
+SRC_DIR = Path(__file__).resolve().parents[1]
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from payassist.assistant import GeminiAssistant, ProviderError, build_gemini_generate_fn  # noqa: E402
+from payassist.database import (  # noqa: E402
+    DEFAULT_DB_PATH,
+    get_failed_payments,
+    get_monthly_spending,
+    get_recent_transactions,
+    get_support_tickets,
+    setup_database,
+)
+from payassist.guardrails import detect_suspicious_prompt, validate_user_message  # noqa: E402
+from payassist.policies import search_policies  # noqa: E402
+from payassist.tools import (  # noqa: E402
+    VALID_TICKET_TYPES,
+    ConfirmationRequiredError,
+    check_refund_eligibility,
+    create_support_ticket,
+    format_amount,
+)
+
+load_dotenv()
+
+
+def _format_tx_rows(transactions: list[dict[str, object]]) -> list[dict[str, str]]:
+    return [
+        {
+            "ID": str(tx["transaction_id"]),
+            "Date": str(tx["timestamp"])[:10],
+            "Merchant": str(tx["merchant"]),
+            "Amount": format_amount(int(tx["amount_cents"]), str(tx["currency"])),
+            "Status": str(tx["status"]),
+            "Failure Reason": str(tx["failure_reason"] or "—"),
+        }
+        for tx in transactions
+    ]
+
+
+def main() -> None:
+    st.set_page_config(page_title="PayAssist", page_icon="💳", layout="wide")
+    st.title("PayAssist — Payment Support Assistant")
+    st.caption("Deterministic SQLite & business rules · Local policy RAG · Optional Gemini chat")
+
+    db_path = os.getenv("PAYASSIST_DB_PATH", str(DEFAULT_DB_PATH))
+    conn = setup_database(db_path)
+
+    try:
+        rows = conn.execute(
+            "SELECT account_id, full_name, email FROM accounts ORDER BY account_id"
+        ).fetchall()
+        accounts = {int(r["account_id"]): f"{r['full_name']} ({r['email']})" for r in rows}
+
+        with st.sidebar:
+            st.header("Active Account")
+            account_id = st.selectbox(
+                "Select customer account",
+                options=list(accounts.keys()),
+                format_func=lambda aid: accounts[aid],
+            )
+            year_month = st.text_input("Spending month (YYYY-MM)", value="2026-12")
+            st.divider()
+            st.caption("All queries and actions are strictly scoped to the selected account.")
+
+        tab_overview, tab_refunds, tab_tickets, tab_policies, tab_chat = st.tabs(
+            ["Overview", "Refund Check", "Support Tickets", "Policy Search", "AI Chat (Gemini)"]
+        )
+
+        with tab_overview:
+            try:
+                spending = get_monthly_spending(conn, account_id, year_month.strip())
+                col1, col2 = st.columns(2)
+                col1.metric(
+                    f"Settled Spending ({year_month})",
+                    format_amount(int(spending["total_cents"])),
+                )
+                col2.metric("Settled Transactions", str(spending["transaction_count"]))
+            except ValueError as exc:
+                st.error(str(exc))
+
+            st.subheader("Recent Transactions")
+            recent = get_recent_transactions(conn, account_id, limit=10)
+            if recent:
+                st.dataframe(_format_tx_rows(recent), width="stretch", hide_index=True)
+            else:
+                st.info("No transactions found for this account.")
+
+            st.subheader("Failed Payments")
+            failed = get_failed_payments(conn, account_id, limit=10)
+            if failed:
+                st.dataframe(_format_tx_rows(failed), width="stretch", hide_index=True)
+            else:
+                st.success("No failed payments for this account.")
+
+        with tab_refunds:
+            st.subheader("Check Standard 30-Day Refund Eligibility")
+            tx_id = st.text_input("Transaction ID", value="txn_1006")
+            if st.button("Check Eligibility"):
+                result = check_refund_eligibility(conn, account_id, tx_id.strip())
+                if result.eligible:
+                    st.success(f"ELIGIBLE ({result.reason_code}): {result.explanation}")
+                else:
+                    st.warning(f"NOT ELIGIBLE ({result.reason_code}): {result.explanation}")
+
+        with tab_tickets:
+            st.subheader("Create a Support Ticket")
+            with st.form("ticket_form"):
+                ticket_type = st.selectbox("Ticket Type", options=sorted(VALID_TICKET_TYPES))
+                tx_id_input = st.text_input("Related Transaction ID (optional)")
+                summary = st.text_area("Short Summary")
+                confirmed = st.checkbox(
+                    "I confirm I want to create this support ticket for the active account."
+                )
+                submitted = st.form_submit_button("Create Ticket")
+
+            if submitted:
+                try:
+                    ticket = create_support_ticket(
+                        conn=conn,
+                        account_id=account_id,
+                        ticket_type=ticket_type,
+                        summary=summary,
+                        transaction_id=tx_id_input.strip() or None,
+                        confirmed=confirmed,
+                    )
+                    st.success(
+                        f"Created ticket `{ticket['ticket_id']}` (status: `{ticket['status']}`)."
+                    )
+                except (ValueError, LookupError, ConfirmationRequiredError) as exc:
+                    st.error(str(exc))
+
+            st.subheader("Your Support Tickets")
+            tickets = get_support_tickets(conn, account_id, limit=20)
+            if tickets:
+                st.dataframe(tickets, width="stretch", hide_index=True)
+            else:
+                st.info("No support tickets yet.")
+
+        with tab_policies:
+            st.subheader("Search Payment Support Policies")
+            query = st.text_input("Search query", value="refund window")
+            if query.strip():
+                matches = search_policies(query.strip(), top_k=3)
+                if not matches:
+                    st.info("No matching policy sections found.")
+                for match in matches:
+                    with st.expander(f"{match.source} — {match.section} (score: {match.score})"):
+                        st.markdown(match.content)
+
+        with tab_chat:
+            st.subheader("Chat with PayAssist (Google Gemini)")
+            api_key = os.getenv("LLM_API_KEY") or os.getenv("GEMINI_API_KEY")
+            if not api_key:
+                st.info(
+                    "Set `LLM_API_KEY` in your `.env` file to enable Gemini chat. "
+                    "All other tabs work offline."
+                )
+            else:
+                history_key = f"chat_history_{account_id}"
+                history: list[dict[str, str]] = st.session_state.setdefault(history_key, [])
+
+                for msg in history:
+                    with st.chat_message(msg["role"]):
+                        st.markdown(msg["text"])
+
+                prompt = st.chat_input("Ask about your transactions, spending, or policies...")
+                if prompt:
+                    flag = detect_suspicious_prompt(prompt)
+                    if flag:
+                        st.warning(f"Message blocked by safety check (`{flag}`).")
+                    else:
+                        try:
+                            safe_prompt = validate_user_message(prompt)
+                            generate_fn = build_gemini_generate_fn(api_key=api_key)
+                            assistant = GeminiAssistant(conn, account_id, generate_fn)
+                            reply = assistant.ask(safe_prompt)
+                            history.append({"role": "user", "text": safe_prompt})
+                            history.append({"role": "assistant", "text": reply.text})
+                            with st.chat_message("user"):
+                                st.markdown(safe_prompt)
+                            with st.chat_message("assistant"):
+                                st.markdown(reply.text)
+                                if reply.tool_events:
+                                    with st.expander("Tool calls used"):
+                                        st.json(list(reply.tool_events))
+                        except (ProviderError, ValueError) as exc:
+                            st.error(str(exc))
+                        except Exception:
+                            st.error("An unexpected error occurred. Please try again.")
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()
