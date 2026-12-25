@@ -50,6 +50,30 @@ from payassist.tools import (  # noqa: E402
 load_dotenv()
 
 
+def _resolve_gemini_api_key() -> str | None:
+    """Return configured Gemini API key in priority order, or None if unavailable.
+
+    Priority:
+    1. ``st.secrets["LLM_API_KEY"]`` (Streamlit Cloud Secrets)
+    2. ``os.getenv("LLM_API_KEY")`` (local ``.env`` / environment)
+    3. ``os.getenv("GEMINI_API_KEY")`` (fallback environment variable)
+    """
+    try:
+        secret_val = st.secrets["LLM_API_KEY"]
+        if isinstance(secret_val, str) and secret_val.strip():
+            return secret_val.strip()
+    except Exception:
+        # Local runs without .streamlit/secrets.toml or missing key raise an error.
+        pass
+
+    for env_name in ("LLM_API_KEY", "GEMINI_API_KEY"):
+        env_val = os.getenv(env_name)
+        if isinstance(env_val, str) and env_val.strip():
+            return env_val.strip()
+
+    return None
+
+
 def _format_tx_rows(transactions: list[dict[str, object]]) -> list[dict[str, str]]:
     return [
         {
@@ -184,13 +208,29 @@ def main() -> None:
 
         with tab_chat:
             st.subheader("Chat with PayAssist (Google Gemini)")
-            api_key = os.getenv("LLM_API_KEY") or os.getenv("GEMINI_API_KEY")
+            api_key = _resolve_gemini_api_key()
             if not api_key:
                 st.info(
-                    "Set `LLM_API_KEY` in your `.env` file to enable Gemini chat. "
-                    "All other tabs work offline."
+                    "No server Gemini API key is configured. Enter your own Google Gemini API key "
+                    "below to use AI Chat for this browser session only (never saved to disk or "
+                    "the database). All other tabs work offline."
                 )
-            else:
+                col_key, col_clear = st.columns([4, 1])
+                entered_key = col_key.text_input(
+                    "Google Gemini API Key (session only)",
+                    type="password",
+                    key="byok_gemini_api_key",
+                    placeholder="AIza...",
+                )
+                if col_clear.button("Clear key", key="clear_byok_gemini_api_key"):
+                    st.session_state.pop("byok_gemini_api_key", None)
+                    st.rerun()
+                stripped_key = entered_key.strip() if isinstance(entered_key, str) else ""
+                if isinstance(entered_key, str) and entered_key and not stripped_key:
+                    st.warning("API key cannot be blank or whitespace only.")
+                api_key = stripped_key or None
+
+            if api_key:
                 history_key = f"chat_history_{account_id}"
                 llm_messages_key = f"llm_messages_{account_id}"
                 pending_key = f"pending_ticket_{account_id}"
