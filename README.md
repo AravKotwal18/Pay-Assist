@@ -117,13 +117,35 @@ $env:PYTHONPATH="src"
 python -m payassist.cli
 ```
 
+## Hybrid API Key Architecture & Streamlit Cloud Deployment
+
+PayAssist resolves the Gemini API key in priority order (`_resolve_gemini_api_key` in `src/payassist/app.py`):
+1. **Streamlit Cloud Secrets (`st.secrets["LLM_API_KEY"]`)** — checked first for cloud deployments.
+2. **Local `.env` / environment (`LLM_API_KEY`)** — checked second for local development (`load_dotenv()`).
+3. **Fallback environment variable (`GEMINI_API_KEY`)** — checked third.
+4. **Bring Your Own Key (BYOK) fallback** — if no configured key is available, the **AI Chat (Gemini)** tab renders a password-masked `st.text_input` and a **Clear key** button.
+
+### Session-Scoped BYOK & Security Precautions
+- User-entered keys are stored **only in `st.session_state`** for that browser session and are cleared on click of **Clear key**.
+- Keys are **never** written to SQLite, `.env`, disk, logs, or error messages, and `build_gemini_generate_fn` initializes a fresh per-request `genai.Client` so credentials are never shared across sessions.
+- Restrict your Gemini API key in Google Cloud Console to the **Generative Language API**, configure quota/budget alerts, and keep `.env` and `.streamlit/secrets.toml` excluded from Git.
+
+### Deploying to Streamlit Community Cloud
+1. Connect `AravKotwal18/Pay-Assist` (branch `main`, main file `src/payassist/app.py`) at `share.streamlit.io`.
+2. To run with your own configured key, add under **App Settings → Secrets**:
+   ```toml
+   LLM_API_KEY = "your-gemini-api-key"
+   LLM_MODEL = "gemini-3.5-flash-lite"
+   ```
+3. To deploy without exposing your own API quota, leave Secrets blank—visitors can still use all offline tabs or enter their own session-only Gemini key in **AI Chat (Gemini)**.
+
 ## Running Tests
 
 ```powershell
 pytest -v
 ```
 
-Latest verified result: **`142 passed`** (`0 failed`, `0 skipped`, offline with mocked Gemini responses).
+Latest verified result: **`147 passed`** (`0 failed`, `0 skipped`, offline with mocked Gemini responses).
 
 ---
 
@@ -144,7 +166,7 @@ Latest verified result: **`142 passed`** (`0 failed`, `0 skipped`, offline with 
 - **Write confirmation:** Ticket creation requires explicit host confirmation (`confirmed=True`) and clears pending state on completion, cancellation, or account switching.
 
 ### Application-Level Tests vs. Live-Model Red-Team Evaluation
-- **What the automated test suite verifies (142 offline tests):** Deterministic application-level controls using mocked Gemini responses.
+- **What the automated test suite verifies (147 offline tests):** Deterministic application-level controls using mocked Gemini responses.
 - **What is not verified by automated unit tests:** Adaptive prompt-injection resistance of a live deployed LLM (though controlled live smoke tests on `gemini-3.5-flash-lite` have been verified separately).
 
 ---
@@ -159,8 +181,8 @@ Latest verified result: **`142 passed`** (`0 failed`, `0 skipped`, offline with 
 
 ## Release Checklist
 - [x] `.env.example` contains placeholders only (no real secrets)
-- [x] `.gitignore` excludes `.env`, `*.db`, `.venv/`, caches, and `*.zip`
-- [x] All 142 offline `pytest` tests pass (`0 failed`, `0 skipped`)
+- [x] `.gitignore` excludes `.env`, `.streamlit/secrets.toml`, `*.db`, `.venv/`, caches, and `*.zip`
+- [x] All 147 offline `pytest` tests pass (`0 failed`, `0 skipped`)
 - [x] CLI and Streamlit (`AppTest` across 5 tabs) verified
 - [x] Live Gemini smoke tests completed on `gemini-3.5-flash-lite` (conversation, SQL/RAG tool calling, multi-turn history, ticket confirmation, and duplicate prevention)
 
