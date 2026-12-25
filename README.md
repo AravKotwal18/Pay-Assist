@@ -23,7 +23,7 @@ flowchart TD
 - **Deterministic logic is the source of truth.** Currency is stored and formatted as **integer minor units (cents)** — never floats — and refund eligibility is enforced strictly in Python.
 - **Zero-trust LLM boundary.** The model receives no raw SQL access, cannot choose or spoof `account_id`, cannot bypass confirmation for write actions, and is bounded to `MAX_TOOL_ROUNDS = 5`.
 - **Clean layer separation.** Database (`database.py`), business rules (`tools.py`), policy retrieval (`policies.py`), guardrails (`guardrails.py`), LLM orchestration (`assistant.py`), CLI (`cli.py`), and Streamlit UI (`app.py`) live in separate modules.
-- **Offline-testable.** All 104 automated tests run without a network connection or live Gemini API key.
+- **Offline-testable.** All 138 automated tests run without a network connection or live Gemini API key.
 
 ---
 
@@ -31,7 +31,7 @@ flowchart TD
 - **Account Overview & Spending:** View recent transactions, failed payments with reasons, and monthly settled spending (`YYYY-MM`).
 - **Deterministic Refund Eligibility:** Enforces status (`settled` only), account scoping, and a 30-day standard refund window.
 - **Confirmed Support Tickets:** Create refund requests, disputes, failed-payment inquiries, or general tickets only after explicit confirmation.
-- **Local Policy Knowledge Base (RAG):** Searches `policies/*.md` using heading-based chunking, lightweight suffix normalization, and IDF scoring, returning citations (`source`, `section`, `score`).
+- **Local Policy Knowledge Base (RAG):** Searches `policies/*.md` using heading-based chunking, lightweight suffix normalization, domain synonym expansion, and IDF scoring, returning citations (`source`, `section`, `score`).
 - **Optional Google Gemini Chat:** Natural-language chat backed by `google-genai` function calling, safe error handling, request timeouts, and visible tool-call logs.
 - **Dual Interfaces:** Interactive terminal CLI and 5-tab Streamlit web dashboard.
 
@@ -60,7 +60,7 @@ payassist/
 │   ├── guardrails.py       # Length validation, PAN/secret redaction, pattern checks
 │   ├── policies.py         # Markdown chunking and IDF-based retrieval (RAG)
 │   └── tools.py            # Refund eligibility, ticket creation, money formatting
-├── tests/                  # 104 offline pytest tests (unit, SQL, RAG, and AI security hardening)
+├── tests/                  # 138 offline pytest tests (unit, SQL, RAG eval, UI, and AI security)
 ├── .env.example            # Safe environment template (placeholder values only)
 ├── .gitignore              # Excludes .env, *.db, .venv, caches, and key files
 ├── AGENTS.md               # Engineering guidelines and conventions
@@ -115,7 +115,7 @@ python -m payassist.cli
 pytest -v
 ```
 
-Latest verified result: **`104 passed`** (0 failed, 0 skipped, offline with mocked Gemini responses), including regression and hardening tests in `tests/test_security.py` and `tests/test_security_hardening.py` for paraphrased/role-spoofed prompt injections, untrusted RAG non-execution, strict tool argument validation, PAN/secret redaction, and malformed Gemini SDK responses.
+Latest verified result: **`138 passed`** (0 failed, 0 skipped, offline with mocked Gemini responses), including regression, UI, reliability, and RAG evaluation suites (`tests/test_rag_eval.py` at 16/16).
 
 ---
 
@@ -130,7 +130,7 @@ Latest verified result: **`104 passed`** (0 failed, 0 skipped, offline with mock
 ## Known Limitations
 - **No real user authentication:** Account selection in the sidebar and CLI is a demo switcher, not login-based authorization. Queries are scoped by `account_id` at the data layer, not by verified user sessions.
 - **Synthetic dataset:** Contains 2 fake accounts and 12 fake transactions for local testing.
-- **Keyword RAG:** Uses IDF-weighted lexical matching rather than vector embeddings; synonyms without shared stems may be missed.
+- **Lexical + Synonym RAG:** Uses IDF-weighted lexical matching with lightweight domain synonym expansion rather than FAISS or vector embeddings (sufficient for the current 8-section policy corpus; embeddings/FAISS can be added if the knowledge base grows substantially).
 - **Mocked LLM security tests:** Automated tests verify deterministic application-level protections, not adaptive jailbreak resistance of a live deployed model.
 - **Single-turn Streamlit chat context:** Each message in the AI Chat tab currently initializes a fresh `GeminiAssistant` turn while keeping display history in `st.session_state`.
 - **Offline dependency check:** Automated security audit ran offline without live PyPI CVE scanning (`pip-audit`).

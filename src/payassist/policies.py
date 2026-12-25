@@ -23,6 +23,7 @@ _TOKEN_PATTERN = re.compile(r"[a-z0-9_]+")
 _STOP_WORDS = frozenset(
     {
         "a",
+        "about",
         "an",
         "and",
         "are",
@@ -31,25 +32,54 @@ _STOP_WORDS = frozenset(
         "can",
         "do",
         "for",
+        "from",
+        "get",
+        "has",
+        "have",
         "how",
         "i",
         "in",
         "is",
         "it",
+        "me",
+        "more",
         "my",
+        "not",
         "of",
         "on",
         "or",
+        "still",
+        "that",
         "the",
+        "they",
+        "this",
         "to",
         "was",
         "what",
         "when",
         "why",
+        "will",
         "with",
         "you",
+        "your",
     }
 )
+
+# Domain synonym expansions applied to normalized query tokens at a reduced weight
+# so exact matches always outrank synonym matches.
+_QUERY_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "reimbursement": ("refund",),
+    "reimburse": ("refund",),
+    "money": ("refund", "fund"),
+    "reverse": ("dispute", "refund", "chargeback"),
+    "reversal": ("dispute", "refund", "chargeback"),
+    "unauthoriz": ("unrecogniz", "dispute", "fraud"),
+    "unrecogniz": ("dispute", "fraud"),
+    "unsettled": ("pending", "settle"),
+    "billed": ("charge",),
+    "declin": ("fail",),
+    "hold": ("pending", "authoriz"),
+}
 
 
 @dataclass(frozen=True)
@@ -136,6 +166,17 @@ def load_policy_chunks(policies_dir: str | Path = DEFAULT_POLICIES_DIR) -> list[
     return chunks
 
 
+def _expand_query_tokens(query_tokens: set[str]) -> dict[str, float]:
+    """Return weighted query terms, adding domain synonyms at 0.7x weight."""
+    weighted: dict[str, float] = {token: 1.0 for token in query_tokens}
+    for token in query_tokens:
+        for syn in _QUERY_SYNONYMS.get(token, ()):
+            norm_syn = _normalize_token(syn)
+            if norm_syn not in weighted:
+                weighted[norm_syn] = 0.7
+    return weighted
+
+
 def search_policies(
     query: str,
     top_k: int = 3,
@@ -154,9 +195,10 @@ def search_policies(
     if top_k > MAX_TOP_K:
         raise ValueError(f"top_k must not exceed {MAX_TOP_K}")
 
-    query_tokens = _tokenize(cleaned_query)
-    if not query_tokens:
+    base_tokens = _tokenize(cleaned_query)
+    if not base_tokens:
         return []
+    weighted_terms = _expand_query_tokens(base_tokens)
 
     chunks = load_policy_chunks(policies_dir)
     if not chunks:
@@ -169,16 +211,16 @@ def search_policies(
     # than common terms (like 'failed' or 'payment') that appear across many sections.
     doc_freq = {
         term: sum(1 for sec_t, body_t in chunk_tokens if term in sec_t or term in body_t)
-        for term in query_tokens
+        for term in weighted_terms
     }
 
     matches: list[PolicyMatch] = []
     for chunk, (section_tokens, body_tokens) in zip(chunks, chunk_tokens):
         score = 0.0
-        for term in query_tokens:
+        for term, weight in weighted_terms.items():
             if doc_freq[term] == 0:
                 continue
-            idf = math.log((num_chunks + 1) / (doc_freq[term] + 1)) + 1.0
+            idf = (math.log((num_chunks + 1) / (doc_freq[term] + 1)) + 1.0) * weight
             if term in section_tokens:
                 score += idf * 1.5
             elif term in body_tokens:
