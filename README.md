@@ -165,4 +165,15 @@ Latest verified result: **`142 passed`** (`0 failed`, `0 skipped`, offline with 
 - [ ] Live Gemini smoke tests (Tests A–E) — **manual step:** add `LLM_API_KEY` in `.env` and test in the **AI Chat (Gemini)** tab
 
 ## Screenshots
-*(Add screenshots of the Overview, Refund Check, Policy Search, and AI Chat tabs here before publishing a tagged GitHub release.)*
+
+### Account Overview & Failed Payments
+![PayAssist Overview](docs/screenshots/overview.png)
+
+### Deterministic 30-Day Refund Check
+![PayAssist Refund Check](docs/screenshots/refund_check.png)
+
+### AI Chat (Gemini) — Tool Calling & Grounded Refund Reasoning
+![PayAssist AI Chat Refund Check](docs/screenshots/ai_chat_refund.png)
+
+### AI Chat (Gemini) — Multi-Turn Conversation Memory
+![PayAssist AI Chat Multi-Turn](docs/screenshots/ai_chat_multiturn.png)
