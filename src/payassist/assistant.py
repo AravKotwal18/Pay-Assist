@@ -36,7 +36,7 @@ from payassist.tools import (
     format_amount,
 )
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 MAX_TOOL_ROUNDS = 5
 MAX_HISTORY_MESSAGES = 20
@@ -481,7 +481,7 @@ def build_gemini_generate_fn(
     """Create a ``GenerateFn`` backed by the official ``google-genai`` SDK.
 
     Reads ``LLM_API_KEY`` (falling back to ``GEMINI_API_KEY``) and ``LLM_MODEL``
-    (defaulting to ``gemini-2.5-flash``) from environment variables when omitted.
+    (defaulting to ``gemini-3.5-flash-lite``) from environment variables when omitted.
     """
     resolved_key = api_key or os.getenv("LLM_API_KEY") or os.getenv("GEMINI_API_KEY")
     if not resolved_key:

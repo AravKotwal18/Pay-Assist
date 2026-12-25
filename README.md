@@ -101,7 +101,7 @@ Variables:
 - `PAYASSIST_ENV` — environment name (default: `development`)
 - `PAYASSIST_DB_PATH` — path to local SQLite DB (default: `data/payassist.db`)
 - `LLM_PROVIDER` — provider name (`gemini`)
-- `LLM_MODEL` — Gemini model (default: `gemini-2.5-flash`)
+- `LLM_MODEL` — Gemini model (default: `gemini-3.5-flash-lite`)
 - `LLM_API_KEY` *(or `GEMINI_API_KEY`)* — required only for live **AI Chat (Gemini)**; all other CLI and Streamlit features work offline without it.
 
 ## Running the Application
