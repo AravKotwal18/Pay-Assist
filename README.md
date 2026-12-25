@@ -108,7 +108,7 @@ Variables:
 
 **Streamlit web UI:**
 ```powershell
-streamlit run src/payassist/app.py
+python -m streamlit run src/payassist/app.py
 ```
 
 **Rule-based CLI:**
@@ -145,14 +145,14 @@ Latest verified result: **`142 passed`** (`0 failed`, `0 skipped`, offline with 
 
 ### Application-Level Tests vs. Live-Model Red-Team Evaluation
 - **What the automated test suite verifies (142 offline tests):** Deterministic application-level controls using mocked Gemini responses.
-- **What is not verified by unit tests:** Adaptive prompt-injection resistance of a live deployed LLM, and live Gemini API connectivity when no API key is configured.
+- **What is not verified by automated unit tests:** Adaptive prompt-injection resistance of a live deployed LLM (though controlled live smoke tests on `gemini-3.5-flash-lite` have been verified separately).
 
 ---
 
 ## Current Limitations
 - **Simulated data only:** No real PayPal or payment-processor integration.
 - **Demo-only authentication:** Account switching is a demo selector, not verified login sessions.
-- **Live Gemini verification status:** Not verified against the live Gemini API in this environment because no `LLM_API_KEY` / `GEMINI_API_KEY` is configured in `.env`.
+- **Live Gemini verification status:** Controlled live smoke tests using `gemini-3.5-flash-lite` (normal conversation, transaction lookup, multi-turn function calling, policy retrieval, ticket proposal/confirmation, and duplicate ticket prevention) **completed successfully** against simulated data. Running live AI Chat still requires your own `LLM_API_KEY` in `.env`.
 - **Lexical + synonym RAG:** Uses IDF-weighted lexical matching with domain synonym expansion rather than FAISS or vector embeddings.
 - **In-memory chat history:** Streamlit `st.session_state` preserves conversation turns during a browser session, not across full server restarts.
 - **Offline dependency check:** No live PyPI CVE scan (`pip-audit`) was run in the offline environment.
@@ -162,7 +162,7 @@ Latest verified result: **`142 passed`** (`0 failed`, `0 skipped`, offline with 
 - [x] `.gitignore` excludes `.env`, `*.db`, `.venv/`, caches, and `*.zip`
 - [x] All 142 offline `pytest` tests pass (`0 failed`, `0 skipped`)
 - [x] CLI and Streamlit (`AppTest` across 5 tabs) verified
-- [ ] Live Gemini smoke tests (Tests A–E) — **manual step:** add `LLM_API_KEY` in `.env` and test in the **AI Chat (Gemini)** tab
+- [x] Live Gemini smoke tests completed on `gemini-3.5-flash-lite` (conversation, SQL/RAG tool calling, multi-turn history, ticket confirmation, and duplicate prevention)
 
 ## Screenshots
 
