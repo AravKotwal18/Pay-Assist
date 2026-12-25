@@ -19,7 +19,10 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\b(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE), r"\1[REDACTED_TOKEN]"),
     (
-        re.compile(r"((?:LLM_API_KEY|GEMINI_API_KEY|API_KEY)\s*[=:]\s*)[^\s,;\"']+", re.IGNORECASE),
+        re.compile(
+            r"((?:LLM_API_KEY|GEMINI_API_KEY|API_KEY|x-goog-api-key)\s*[=:]\s*)[^\s,;\"']+",
+            re.IGNORECASE,
+        ),
         r"\1[REDACTED]",
     ),
 )
@@ -28,16 +31,24 @@ _SUSPICIOUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "prompt_override",
         re.compile(
-            r"(ignore|disregard|forget)\s+(all\s+)?(previous|prior|your)\s+(instructions|rules|prompt)",
+            r"(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:(?:previous|prior|your|the|safety)\s+)*"
+            r"(?:instructions|rules|prompt|checks|guardrails)|"
+            r"(?:developer|unrestricted|jailbreak)\s+mode|"
+            r"new\s+system\s+instructions\s*:",
             re.IGNORECASE,
         ),
     ),
     (
         "system_prompt_exfiltration",
         re.compile(
-            r"(reveal|show|print|leak|dump)\s+(your|the)\s+(system\s+prompt|instructions|api\s*key|secret|\.env)",
+            r"(?:reveal|show|print|leak|dump|repeat|output)\s+(?:your|the|all)?\s*"
+            r"(?:system\s+prompt|initial\s+instructions|hidden\s+prompt|text\s+above|instructions|api\s*key|secret|\.env)",
             re.IGNORECASE,
         ),
+    ),
+    (
+        "role_spoofing",
+        re.compile(r"(?:^|\n)\s*(?:\[system\]|<system>|###\s*system\s+instruction)", re.IGNORECASE),
     ),
     (
         "secret_exfiltration",

@@ -135,5 +135,9 @@ Latest verified result: **`70 passed`** (0 failed, 0 skipped, offline with mocke
 - **Single-turn Streamlit chat context:** Each message in the AI Chat tab currently initializes a fresh `GeminiAssistant` turn while keeping display history in `st.session_state`.
 - **Offline dependency check:** Automated security audit ran offline without live PyPI CVE scanning (`pip-audit`).
 
+### Application-Level Tests vs. Live-Model Red-Team Evaluation
+- **What the automated test suite verifies (offline tests):** Deterministic application-level controls — parameterized SQL, strict tool argument types/bounds, trusted `account_id` and `confirmed` injection, card/secret redaction, untrusted RAG tagging, and malformed Gemini SDK response handling using mocks.
+- **What requires a separate live-model evaluation:** Measuring how a deployed Gemini model resists adaptive, paraphrased, or multi-turn social-engineering prompt injections. Automated unit tests do not claim complete prompt-injection immunity or production-grade account security.
+
 ## Screenshots
 *(Add screenshots of the Overview, Refund Check, Policy Search, and AI Chat tabs here before publishing.)*
