@@ -43,6 +43,7 @@ from payassist.database import (  # noqa: E402
     setup_database,
 )
 from payassist.guardrails import detect_suspicious_prompt, validate_user_message  # noqa: E402
+from payassist.health import check_system_health
 from payassist.logging_config import configure_logging, get_logger  # noqa: E402
 from payassist.policies import search_policies  # noqa: E402
 from payassist.reconciliation import (  # noqa: E402
@@ -364,6 +365,21 @@ def main() -> None:
                 st.session_state["active_account_id"] = account_id
                 year_month = st.text_input("Spending month (YYYY-MM)", value="2026-12")
             st.caption("All queries and actions are strictly scoped to the selected account.")
+
+            gemini_ready = bool(_resolve_gemini_api_key())
+            health = check_system_health(conn=conn, gemini_key_configured=gemini_ready)
+            status_labels = {
+                "healthy": "Healthy",
+                "degraded": "Degraded",
+                "unhealthy": "Unhealthy",
+            }
+            with st.expander(
+                f"System Diagnostics: {status_labels.get(health.overall_status, health.overall_status)}",
+                expanded=False,
+            ):
+                for component in health.components:
+                    comp_label = status_labels.get(component.status, component.status)
+                    st.caption(f"**{component.name.title()}** ({comp_label}): {component.message}")
 
         tab_overview, tab_refunds, tab_tickets, tab_policies, tab_chat, tab_reconcile = st.tabs(
             [
