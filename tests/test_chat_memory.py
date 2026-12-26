@@ -162,3 +162,20 @@ def test_streamlit_chat_preserves_context_isolates_accounts_and_avoids_duplicate
     assert at.session_state["chat_history_2"] == []
     assert at.session_state["llm_messages_2"] == []
     assert len(at.session_state["chat_history_1"]) == 4
+
+
+
+def test_trim_chat_history_preserves_complete_turns_and_tool_sequences() -> None:
+    from payassist.assistant import trim_chat_history
+
+    messages = [
+        {"role": "user", "text": "u1"},
+        {"role": "model", "tool_calls": [{"name": "get_recent_transactions", "args": {}}]},
+        {"role": "tool", "tool_results": [{"name": "get_recent_transactions", "result": {}}]},
+        {"role": "model", "text": "m1"},
+        {"role": "user", "text": "u2"},
+        {"role": "model", "text": "m2"},
+    ]
+    trimmed = trim_chat_history(messages, max_messages=4)
+    assert trimmed[0]["role"] == "user"
+    assert trimmed == [{"role": "user", "text": "u2"}, {"role": "model", "text": "m2"}]

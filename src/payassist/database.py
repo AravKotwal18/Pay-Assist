@@ -90,6 +90,10 @@ CREATE TABLE IF NOT EXISTS support_tickets (
 
 CREATE INDEX IF NOT EXISTS idx_support_tickets_account_created
 ON support_tickets (account_id, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_support_tickets_open_unique
+ON support_tickets (account_id, transaction_id, ticket_type)
+WHERE transaction_id IS NOT NULL AND status IN ('open', 'in_review');
 """
 
 # Completely synthetic accounts for development and testing.
@@ -134,6 +138,7 @@ def connect(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
     else:
         target = ":memory:"
 
+    conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(target, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000.0)
         conn.row_factory = sqlite3.Row
@@ -145,13 +150,72 @@ def connect(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
                 conn.execute("PRAGMA journal_mode = WAL;")
         return conn
     except sqlite3.Error as exc:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
         logger.exception("Failed to connect to SQLite database")
         raise DatabaseError(_safe_sqlite_message(exc)) from None
+
+
+def _migrate_duplicate_open_tickets(conn: sqlite3.Connection) -> None:
+    """Close newer duplicate active tickets before creating the unique partial index.
+
+    Preserves all historical records, keeping the oldest active ticket open and
+    marking newer duplicates as 'closed' with a migration note.
+    """
+    table_exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'support_tickets'"
+    ).fetchone()
+    if table_exists is None:
+        return
+
+    duplicate_groups = conn.execute(
+        """
+        SELECT account_id, transaction_id, ticket_type
+        FROM support_tickets
+        WHERE transaction_id IS NOT NULL
+          AND status IN ('open', 'in_review')
+        GROUP BY account_id, transaction_id, ticket_type
+        HAVING COUNT(*) > 1
+        """
+    ).fetchall()
+    if not duplicate_groups:
+        return
+
+    note = " [migrated: closed duplicate open ticket]"
+    with conn:
+        for group in duplicate_groups:
+            rows = conn.execute(
+                """
+                SELECT rowid, summary
+                FROM support_tickets
+                WHERE account_id = ?
+                  AND transaction_id = ?
+                  AND ticket_type = ?
+                  AND status IN ('open', 'in_review')
+                ORDER BY created_at ASC, rowid ASC
+                """,
+                (group["account_id"], group["transaction_id"], group["ticket_type"]),
+            ).fetchall()
+            for dup in rows[1:]:
+                summary = str(dup["summary"])
+                updated_summary = summary if note in summary else f"{summary}{note}"
+                conn.execute(
+                    """
+                    UPDATE support_tickets
+                    SET status = 'closed', summary = ?
+                    WHERE rowid = ?
+                    """,
+                    (updated_summary, dup["rowid"]),
+                )
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
     """Create the database tables and indexes if they do not exist."""
     try:
+        _migrate_duplicate_open_tickets(conn)
         conn.executescript(SCHEMA_SQL)
         conn.commit()
     except sqlite3.Error as exc:
@@ -441,6 +505,37 @@ def get_transaction_by_id(
     return dict(row) if row is not None else None
 
 
+def _get_open_support_ticket(
+    conn: sqlite3.Connection,
+    account_id: int,
+    transaction_id: str,
+    ticket_type: str,
+) -> dict[str, Any] | None:
+    """Return an existing open/in_review ticket for (account_id, transaction_id, ticket_type)."""
+    cursor = conn.execute(
+        """
+        SELECT
+            ticket_id,
+            account_id,
+            transaction_id,
+            ticket_type,
+            status,
+            summary,
+            created_at
+        FROM support_tickets
+        WHERE account_id = ?
+          AND transaction_id = ?
+          AND ticket_type = ?
+          AND status IN ('open', 'in_review')
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT 1
+        """,
+        (account_id, transaction_id, ticket_type),
+    )
+    row = cursor.fetchone()
+    return dict(row) if row is not None else None
+
+
 def insert_support_ticket(
     conn: sqlite3.Connection,
     ticket_id: str,
@@ -450,17 +545,34 @@ def insert_support_ticket(
     summary: str,
     created_at: str,
 ) -> dict[str, Any]:
-    """Insert a new support ticket and return the stored record."""
+    """Insert a new support ticket or reuse an existing open/in_review duplicate."""
     try:
-        with conn:
-            conn.execute(
-                """
-                INSERT INTO support_tickets
-                    (ticket_id, account_id, transaction_id, ticket_type, status, summary, created_at)
-                VALUES (?, ?, ?, ?, 'open', ?, ?)
-                """,
-                (ticket_id, account_id, transaction_id, ticket_type, summary, created_at),
-            )
+        if transaction_id is not None:
+            existing = _get_open_support_ticket(conn, account_id, transaction_id, ticket_type)
+            if existing is not None:
+                existing["created"] = False
+                existing["reused"] = True
+                return existing
+
+        try:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO support_tickets
+                        (ticket_id, account_id, transaction_id, ticket_type, status, summary, created_at)
+                    VALUES (?, ?, ?, ?, 'open', ?, ?)
+                    """,
+                    (ticket_id, account_id, transaction_id, ticket_type, summary, created_at),
+                )
+        except sqlite3.IntegrityError:
+            if transaction_id is not None:
+                existing = _get_open_support_ticket(conn, account_id, transaction_id, ticket_type)
+                if existing is not None:
+                    existing["created"] = False
+                    existing["reused"] = True
+                    return existing
+            raise
+
         cursor = conn.execute(
             """
             SELECT
@@ -477,7 +589,10 @@ def insert_support_ticket(
             """,
             (ticket_id, account_id),
         )
-        return dict(cursor.fetchone())
+        result = dict(cursor.fetchone())
+        result["created"] = True
+        result["reused"] = False
+        return result
     except sqlite3.IntegrityError:
         raise
     except sqlite3.Error as exc:

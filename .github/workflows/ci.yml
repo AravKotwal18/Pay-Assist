@@ -52,3 +52,12 @@ jobs:
         env:
           PYTHONPATH: src
         run: pytest -q
+
+      - name: Install security scanners
+        run: pip install "pip-audit>=2.7.0,<3.0.0" "bandit>=1.7.0,<2.0.0"
+
+      - name: Dependency vulnerability scan (pip-audit)
+        run: pip-audit -r requirements.txt
+
+      - name: Static security analysis (Bandit)
+        run: bandit -r src/payassist -ll -ii

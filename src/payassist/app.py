@@ -27,11 +27,13 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from payassist.assistant import (  # noqa: E402
+    MAX_HISTORY_MESSAGES,
     GeminiAssistant,
     ProviderError,
     build_gemini_generate_fn,
     execute_tool,
     extract_pending_ticket,
+    trim_chat_history,
 )
 from payassist.database import (  # noqa: E402
     DEFAULT_DB_PATH,
@@ -716,7 +718,9 @@ def main() -> None:
                                 initial_messages=llm_messages,
                             )
                             reply = assistant.ask(safe_prompt)
-                            st.session_state[llm_messages_key] = assistant.messages
+                            st.session_state[llm_messages_key] = trim_chat_history(
+                                assistant.messages
+                            )
                             history.append({"role": "user", "text": safe_prompt})
                             history.append(
                                 {
@@ -725,6 +729,8 @@ def main() -> None:
                                     "tool_events": list(reply.tool_events),
                                 }
                             )
+                            if len(history) > MAX_HISTORY_MESSAGES:
+                                del history[:-MAX_HISTORY_MESSAGES]
                             pending = extract_pending_ticket(reply.tool_events)
                             if pending is not None:
                                 st.session_state[pending_key] = pending

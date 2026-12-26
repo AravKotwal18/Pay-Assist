@@ -213,3 +213,31 @@ def test_lock_contention_exceeding_busy_timeout_raises_database_error(tmp_path: 
         holder.rollback()
         holder.close()
         contender.close()
+
+
+
+def test_connect_closes_connection_when_pragma_fails(monkeypatch) -> None:
+    import sqlite3
+    from payassist.database import DatabaseError, connect
+
+    closed = False
+
+    class _FailingConn:
+        row_factory = None
+
+        def execute(self, sql: str):
+            if "busy_timeout" in sql:
+                raise sqlite3.OperationalError("simulated pragma failure")
+            return self
+
+        def fetchone(self):
+            return ("delete",)
+
+        def close(self) -> None:
+            nonlocal closed
+            closed = True
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *_args, **_kwargs: _FailingConn())
+    with pytest.raises(DatabaseError):
+        connect(":memory:")
+    assert closed is True

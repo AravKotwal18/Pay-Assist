@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from google.genai import errors as genai_errors
 
@@ -50,6 +51,9 @@ def _patch_client(monkeypatch: pytest.MonkeyPatch, side_effects: list[Any]) -> l
         genai_errors.ServerError(503, {"error": {"message": "service unavailable"}}),
         TimeoutError("socket timed out"),
         ConnectionError("connection reset"),
+        httpx.TimeoutException("httpx timed out"),
+        httpx.ConnectError("httpx connect failed"),
+        httpx.RemoteProtocolError("httpx protocol error"),
     ],
 )
 def test_transient_failures_retry_and_succeed(

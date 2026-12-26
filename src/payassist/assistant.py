@@ -46,6 +46,22 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 MAX_TOOL_ROUNDS = 5
 MAX_HISTORY_MESSAGES = 20
 MAX_GEMINI_ATTEMPTS = 3
+
+
+def trim_chat_history(
+    messages: list[dict[str, Any]],
+    max_messages: int = MAX_HISTORY_MESSAGES,
+) -> list[dict[str, Any]]:
+    """Keep the most recent complete conversation turns without splitting tool sequences."""
+    if max_messages <= 0 or len(messages) <= max_messages:
+        return list(messages)
+    start = len(messages) - max_messages
+    while start < len(messages):
+        msg = messages[start]
+        if msg.get("role") == "user" and not msg.get("tool_calls"):
+            break
+        start += 1
+    return list(messages[start:])
 _BASE_BACKOFF_SECONDS = 0.25
 _MAX_BACKOFF_SECONDS = 1.5
 logger = get_logger(__name__)
