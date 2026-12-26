@@ -20,7 +20,7 @@ Naive AI support chatbots often send user questions directly to an LLM, which ca
 - **Confirmed Support Tickets:** Create refund requests, disputes, failed-payment inquiries, or general tickets from the Support Tickets tab, CLI, or directly inside AI Chat via explicit **Confirm Ticket / Cancel** buttons.
 - **Local Policy Knowledge Base (RAG):** Searches `policies/*.md` using heading-based chunking, suffix normalization, domain synonym expansion, and IDF scoring, returning citations (`source`, `section`, `score`).
 - **Optional Google Gemini Chat:** Multi-turn natural-language chat backed by `google-genai` function calling, per-account session memory, sanitized error handling, request timeouts, and visible tool-call logs.
-- **Dual Interfaces:** Interactive terminal CLI and 5-tab Streamlit web dashboard.
+- **Dual Interfaces:** Interactive terminal CLI and a multi-tab Streamlit web dashboard (**Overview**, **Refund Check**, **Support Tickets**, **Policy Search**, **AI Chat (Gemini)**, and **Reconciliation**).
 
 ---
 
@@ -57,23 +57,31 @@ flowchart TD
 
 ```text
 payassist/
-├── data/                   # Local SQLite database directory (*.db gitignored)
-├── policies/               # Markdown policy docs (refunds, disputes, failed payments)
+├── .github/workflows/ci.yml  # GitHub Actions CI (whitespace check, compileall, offline pytest)
+├── .streamlit/config.toml    # Premium Dark Fintech Streamlit theme
+├── data/                     # Local SQLite database directory (*.db gitignored)
+├── docs/
+│   ├── ARCHITECTURE.md       # System design, module boundaries, and CI overview
+│   ├── OPERATIONS.md         # Startup, deployment, diagnostics, and recovery runbook
+│   └── SECURITY.md           # Guardrails, BYOK, redaction, and known limitations
+├── policies/                 # Markdown policy docs (refunds, disputes, failed payments)
 ├── src/payassist/
-│   ├── app.py              # Streamlit web interface (presentation layer only)
-│   ├── assistant.py        # Gemini orchestration, tool dispatcher, error sanitization
-│   ├── cli.py              # Interactive rule-based CLI prototype
-│   ├── database.py         # SQLite schema, synthetic seed data, parameterized queries
-│   ├── guardrails.py       # Length validation, PAN/secret redaction, pattern checks
-│   ├── policies.py         # Markdown chunking, synonym expansion, IDF retrieval (RAG)
-│   └── tools.py            # Refund eligibility, ticket creation, money formatting
-├── tests/                  # 142 offline pytest tests
-├── .env.example            # Safe environment template (placeholder values only)
-├── .gitignore              # Excludes .env, *.db, .venv, caches, zips, and key files
-├── AGENTS.md               # Engineering guidelines and conventions
-├── LICENSE                 # Repository license
-├── README.md               # Project documentation
-└── requirements.txt        # Pinned minimal dependencies
+│   ├── app.py                # Streamlit web interface (presentation, caching, error boundaries)
+│   ├── assistant.py          # Gemini orchestration, bounded retries, tool dispatcher
+│   ├── cli.py                # Interactive rule-based CLI prototype
+│   ├── database.py           # SQLite schema, WAL/busy_timeout, parameterized queries
+│   ├── guardrails.py         # Payment-domain restrictions, length/pattern checks, redaction
+│   ├── health.py             # Read-only startup health diagnostics
+│   ├── logging_config.py     # Idempotent sanitized logging and traceback redaction
+│   ├── policies.py           # Markdown chunking, synonym expansion, IDF retrieval (RAG)
+│   ├── reconciliation.py     # Deterministic CSV/JSON settlement reconciliation
+│   └── tools.py              # Refund eligibility, ticket creation, money formatting
+├── tests/                    # Offline pytest suite
+├── .env.example              # Safe environment template (placeholder values only)
+├── .gitignore                # Excludes .env, *.db, .venv, caches, and key files
+├── AGENTS.md                 # Engineering guidelines and conventions
+├── LICENSE                   # Repository license
+└── requirements.txt          # Pinned minimal dependencies
 ```
 
 ---
