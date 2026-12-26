@@ -36,6 +36,7 @@ from payassist.assistant import (  # noqa: E402
 from payassist.database import (  # noqa: E402
     DEFAULT_DB_PATH,
     DatabaseError,
+    connect,
     get_failed_payments,
     get_monthly_spending,
     get_recent_transactions,
@@ -66,6 +67,40 @@ from payassist.tools import (  # noqa: E402
 
 load_dotenv()
 logger = get_logger(__name__)
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _cached_dashboard_data(
+    db_path: str,
+    account_id: int,
+    year_month: str,
+) -> dict[str, Any]:
+    """Cache read-only account-scoped dashboard aggregates for 30 seconds."""
+    conn = connect(db_path)
+    try:
+        recent = get_recent_transactions(conn, account_id, limit=50)
+        failed = get_failed_payments(conn, account_id, limit=10)
+        spending = get_monthly_spending(conn, account_id, year_month)
+        return {
+            "recent": recent,
+            "failed": failed,
+            "spending": spending,
+        }
+    finally:
+        conn.close()
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _cached_system_health(db_path: str, gemini_ready: bool) -> dict[str, Any]:
+    """Cache read-only startup health diagnostics for 60 seconds."""
+    report = check_system_health(db_path=db_path, gemini_key_configured=gemini_ready)
+    return {
+        "overall_status": report.overall_status,
+        "components": [
+            {"name": c.name, "status": c.status, "message": c.message}
+            for c in report.components
+        ],
+    }
 
 
 def _resolve_gemini_api_key() -> str | None:
@@ -367,19 +402,19 @@ def main() -> None:
             st.caption("All queries and actions are strictly scoped to the selected account.")
 
             gemini_ready = bool(_resolve_gemini_api_key())
-            health = check_system_health(conn=conn, gemini_key_configured=gemini_ready)
+            health = _cached_system_health(db_path, gemini_ready)
             status_labels = {
                 "healthy": "Healthy",
                 "degraded": "Degraded",
                 "unhealthy": "Unhealthy",
             }
             with st.expander(
-                f"System Diagnostics: {status_labels.get(health.overall_status, health.overall_status)}",
+                f"System Diagnostics: {status_labels.get(health['overall_status'], health['overall_status'])}",
                 expanded=False,
             ):
-                for component in health.components:
-                    comp_label = status_labels.get(component.status, component.status)
-                    st.caption(f"**{component.name.title()}** ({comp_label}): {component.message}")
+                for component in health["components"]:
+                    comp_label = status_labels.get(component["status"], component["status"])
+                    st.caption(f"**{component['name'].title()}** ({comp_label}): {component['message']}")
 
         tab_overview, tab_refunds, tab_tickets, tab_policies, tab_chat, tab_reconcile = st.tabs(
             [
@@ -393,11 +428,11 @@ def main() -> None:
         )
 
         with tab_overview:
-            recent = get_recent_transactions(conn, account_id, limit=50)
-            failed = get_failed_payments(conn, account_id, limit=10)
-
             try:
-                spending = get_monthly_spending(conn, account_id, year_month.strip())
+                dashboard = _cached_dashboard_data(db_path, account_id, year_month.strip())
+                recent = dashboard["recent"]
+                failed = dashboard["failed"]
+                spending = dashboard["spending"]
                 col1, col2, col3 = st.columns(3)
                 col1.metric(
                     f"Settled Spending ({year_month})",
@@ -415,6 +450,8 @@ def main() -> None:
                     border=True,
                 )
             except ValueError as exc:
+                recent = get_recent_transactions(conn, account_id, limit=50)
+                failed = get_failed_payments(conn, account_id, limit=10)
                 st.error(str(exc))
 
             selected_month = year_month.strip()
