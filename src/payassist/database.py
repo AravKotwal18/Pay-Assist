@@ -308,6 +308,65 @@ def get_monthly_spending(
     }
 
 
+def get_transactions_for_reconciliation(
+    conn: sqlite3.Connection,
+    account_id: int,
+    year_month: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return all transactions for ``account_id`` without ``MAX_LIMIT`` truncation.
+
+    Optionally filters to a ``YYYY-MM`` month. Used by the deterministic
+    reconciliation engine so large accounts are never silently truncated.
+    """
+    _validate_account_id(account_id)
+    if year_month is not None:
+        _validate_year_month(year_month)
+    try:
+        if year_month is not None:
+            cursor = conn.execute(
+                """
+                SELECT
+                    transaction_id,
+                    account_id,
+                    amount_cents,
+                    currency,
+                    status,
+                    merchant,
+                    timestamp,
+                    failure_reason
+                FROM transactions
+                WHERE account_id = ?
+                  AND strftime('%Y-%m', timestamp) = ?
+                ORDER BY timestamp DESC, transaction_id ASC
+                """,
+                (account_id, year_month),
+            )
+        else:
+            cursor = conn.execute(
+                """
+                SELECT
+                    transaction_id,
+                    account_id,
+                    amount_cents,
+                    currency,
+                    status,
+                    merchant,
+                    timestamp,
+                    failure_reason
+                FROM transactions
+                WHERE account_id = ?
+                ORDER BY timestamp DESC, transaction_id ASC
+                """,
+                (account_id,),
+            )
+        return _rows_to_dicts(cursor.fetchall())
+    except sqlite3.Error as exc:
+        logger.exception(
+            "Failed to query reconciliation transactions for account_id=%s", account_id
+        )
+        raise DatabaseError(_safe_sqlite_message(exc)) from None
+
+
 def get_transaction_by_id(
     conn: sqlite3.Connection,
     account_id: int,
