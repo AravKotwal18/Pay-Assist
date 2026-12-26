@@ -88,10 +88,105 @@ def _format_tx_rows(transactions: list[dict[str, object]]) -> list[dict[str, str
     ]
 
 
+def _filter_transactions_by_month(
+    transactions: list[dict[str, object]],
+    year_month: str,
+) -> list[dict[str, object]]:
+    """Return transactions whose ISO timestamp falls within ``YYYY-MM``."""
+    month = year_month.strip()
+    if not month:
+        return list(transactions)
+    return [tx for tx in transactions if str(tx.get("timestamp", "")).startswith(month)]
+
+
+def _build_spending_trend_rows(
+    transactions: list[dict[str, object]],
+    year_month: str | None = None,
+) -> list[dict[str, object]]:
+    """Aggregate settled transaction amounts by date (ascending) without inventing data."""
+    source = (
+        _filter_transactions_by_month(transactions, year_month)
+        if year_month is not None
+        else transactions
+    )
+    totals_by_date: dict[str, int] = {}
+    for tx in source:
+        if str(tx.get("status", "")) != "settled":
+            continue
+        date_key = str(tx.get("timestamp", ""))[:10]
+        if not date_key:
+            continue
+        totals_by_date[date_key] = totals_by_date.get(date_key, 0) + int(tx["amount_cents"])
+
+    use_short_label = year_month is not None and len(year_month.strip()) == 7
+    return [
+        {
+            "Date": date_key[5:] if use_short_label else date_key,
+            "Settled Spending ($)": round(totals_by_date[date_key] / 100.0, 2),
+        }
+        for date_key in sorted(totals_by_date)
+    ]
+
+
+def _build_status_distribution_rows(transactions: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Count transactions per status in a deterministic display order."""
+    counts: dict[str, int] = {}
+    for tx in transactions:
+        status = str(tx.get("status", "unknown"))
+        counts[status] = counts.get(status, 0) + 1
+
+    ordered = ["settled", "failed", "pending", "refunded"]
+    extras = [s for s in sorted(counts) if s not in ordered]
+    return [{"Status": s, "Count": counts[s]} for s in (*ordered, *extras) if s in counts]
+
+
+def _tx_column_config() -> dict[str, object]:
+    return {
+        "ID": st.column_config.TextColumn("ID", width="small"),
+        "Date": st.column_config.TextColumn("Date", width="small"),
+        "Merchant": st.column_config.TextColumn("Merchant", width="medium"),
+        "Amount": st.column_config.TextColumn("Amount", width="small"),
+        "Status": st.column_config.TextColumn("Status", width="small"),
+        "Failure Reason": st.column_config.TextColumn("Failure Reason", width="medium"),
+    }
+
+
 def main() -> None:
-    st.set_page_config(page_title="PayAssist", page_icon="💳", layout="wide")
-    st.title("PayAssist — Payment Support Assistant")
-    st.caption("Deterministic SQLite & business rules · Local policy RAG · Optional Gemini chat")
+    st.set_page_config(
+        page_title="PayAssist — Payment Support Assistant",
+        page_icon=":material/account_balance_wallet:",
+        layout="wide",
+    )
+    st.html(
+        """
+        <style>
+        @media (max-width: 768px) {
+            [role="tablist"] {
+                overflow-x: auto !important;
+                flex-wrap: nowrap !important;
+                scrollbar-width: thin;
+                -webkit-overflow-scrolling: touch;
+                padding-bottom: 4px;
+            }
+            [role="tab"] {
+                flex: 0 0 auto !important;
+                white-space: nowrap !important;
+            }
+        }
+        </style>
+        """
+    )
+    st.title("PayAssist", anchor=False)
+    st.caption(
+        "Payment Support Assistant · Deterministic SQLite & business rules · Local policy RAG · Gemini AI"
+    )
+    configured_key = _resolve_gemini_api_key()
+    with st.container(horizontal=True):
+        st.badge("Sandbox Mode", icon=":material/shield:", color="green")
+        if configured_key or st.session_state.get("byok_gemini_api_key", "").strip():
+            st.badge("AI Chat Ready", icon=":material/smart_toy:", color="green")
+        else:
+            st.badge("AI Chat: BYOK Required", icon=":material/key:", color="orange")
 
     db_path = os.getenv("PAYASSIST_DB_PATH", str(DEFAULT_DB_PATH))
     try:
@@ -107,49 +202,124 @@ def main() -> None:
         accounts = {int(r["account_id"]): f"{r['full_name']} ({r['email']})" for r in rows}
 
         with st.sidebar:
-            st.header("Active Account")
-            account_id = st.selectbox(
-                "Select customer account",
-                options=list(accounts.keys()),
-                format_func=lambda aid: accounts[aid],
-            )
-            prev_account_id = st.session_state.get("active_account_id")
-            if prev_account_id is not None and prev_account_id != account_id:
-                st.session_state.pop(f"pending_ticket_{prev_account_id}", None)
-            st.session_state["active_account_id"] = account_id
-            year_month = st.text_input("Spending month (YYYY-MM)", value="2026-12")
-            st.divider()
+            st.header("Account Scope", icon=":material/manage_accounts:")
+            with st.container(border=True):
+                account_id = st.selectbox(
+                    "Select customer account",
+                    options=list(accounts.keys()),
+                    format_func=lambda aid: accounts[aid],
+                )
+                prev_account_id = st.session_state.get("active_account_id")
+                if prev_account_id is not None and prev_account_id != account_id:
+                    st.session_state.pop(f"pending_ticket_{prev_account_id}", None)
+                st.session_state["active_account_id"] = account_id
+                year_month = st.text_input("Spending month (YYYY-MM)", value="2026-12")
             st.caption("All queries and actions are strictly scoped to the selected account.")
 
         tab_overview, tab_refunds, tab_tickets, tab_policies, tab_chat = st.tabs(
-            ["Overview", "Refund Check", "Support Tickets", "Policy Search", "AI Chat (Gemini)"]
+            [
+                ":material/dashboard: Overview",
+                ":material/verified_user: Refund Check",
+                ":material/confirmation_number: Support Tickets",
+                ":material/policy: Policy Search",
+                ":material/smart_toy: AI Chat (Gemini)",
+            ]
         )
 
         with tab_overview:
+            recent = get_recent_transactions(conn, account_id, limit=50)
+            failed = get_failed_payments(conn, account_id, limit=10)
+
             try:
                 spending = get_monthly_spending(conn, account_id, year_month.strip())
-                col1, col2 = st.columns(2)
+                col1, col2, col3 = st.columns(3)
                 col1.metric(
                     f"Settled Spending ({year_month})",
                     format_amount(int(spending["total_cents"])),
+                    border=True,
                 )
-                col2.metric("Settled Transactions", str(spending["transaction_count"]))
+                col2.metric(
+                    "Settled Transactions",
+                    str(spending["transaction_count"]),
+                    border=True,
+                )
+                col3.metric(
+                    "Failed Payments",
+                    str(len(failed)),
+                    border=True,
+                )
             except ValueError as exc:
                 st.error(str(exc))
 
-            st.subheader("Recent Transactions")
-            recent = get_recent_transactions(conn, account_id, limit=10)
-            if recent:
-                st.dataframe(_format_tx_rows(recent), width="stretch", hide_index=True)
-            else:
-                st.info("No transactions found for this account.")
+            selected_month = year_month.strip()
+            monthly_transactions = _filter_transactions_by_month(recent, selected_month)
 
-            st.subheader("Failed Payments")
-            failed = get_failed_payments(conn, account_id, limit=10)
-            if failed:
-                st.dataframe(_format_tx_rows(failed), width="stretch", hide_index=True)
-            else:
-                st.success("No failed payments for this account.")
+            chart_col1, chart_col2 = st.columns(2)
+            with chart_col1:
+                with st.container(border=True):
+                    st.subheader("Settled spending trend", icon=":material/trending_up:")
+                    st.caption(f"Daily settled spend in {selected_month}")
+                    trend_rows = _build_spending_trend_rows(recent, year_month=selected_month)
+                    if trend_rows:
+                        st.line_chart(
+                            trend_rows,
+                            x="Date",
+                            y="Settled Spending ($)",
+                            x_label="Date",
+                            y_label="USD ($)",
+                            color="#16A36A",
+                            width="stretch",
+                        )
+                    else:
+                        st.info(f"No settled transactions in {selected_month} to plot.")
+
+            with chart_col2:
+                with st.container(border=True):
+                    st.subheader("Transaction status distribution", icon=":material/bar_chart:")
+                    st.caption(f"All transaction statuses in {selected_month}")
+                    status_rows = _build_status_distribution_rows(monthly_transactions)
+                    if status_rows:
+                        st.bar_chart(
+                            status_rows,
+                            x="Status",
+                            y="Count",
+                            x_label="Status",
+                            y_label="Count",
+                            color="#16A36A",
+                            width="stretch",
+                        )
+                    else:
+                        st.info(f"No transactions in {selected_month} for status breakdown.")
+
+            with st.container(border=True):
+                st.subheader("Recent transactions", icon=":material/receipt_long:")
+                st.caption(
+                    "Latest 10 account transactions · Scroll horizontally on narrow screens to view all columns."
+                )
+                if recent:
+                    st.dataframe(
+                        _format_tx_rows(recent[:10]),
+                        width="stretch",
+                        hide_index=True,
+                        column_config=_tx_column_config(),
+                    )
+                else:
+                    st.info("No transactions found for this account.")
+
+            with st.container(border=True):
+                st.subheader("Failed payments", icon=":material/error_outline:")
+                st.caption(
+                    "All failed payments for this account · Scroll horizontally on narrow screens for failure reasons."
+                )
+                if failed:
+                    st.dataframe(
+                        _format_tx_rows(failed),
+                        width="stretch",
+                        hide_index=True,
+                        column_config=_tx_column_config(),
+                    )
+                else:
+                    st.success("No failed payments for this account.")
 
         with tab_refunds:
             st.subheader("Check Standard 30-Day Refund Eligibility")
