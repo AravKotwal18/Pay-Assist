@@ -9,8 +9,13 @@ Run locally with:
 
 from __future__ import annotations
 
+import csv
+import hashlib
+import io
+import json
 import os
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -39,6 +44,16 @@ from payassist.database import (  # noqa: E402
 )
 from payassist.guardrails import detect_suspicious_prompt, validate_user_message  # noqa: E402
 from payassist.policies import search_policies  # noqa: E402
+from payassist.reconciliation import (  # noqa: E402
+    MAX_REPORT_BYTES,
+    RECONCILIATION_CATEGORIES,
+    ReconciliationInputError,
+    ReconciliationReport,
+    SettlementRecord,
+    parse_settlement_csv,
+    parse_settlement_json,
+    reconcile_transactions,
+)
 from payassist.tools import (  # noqa: E402
     VALID_TICKET_TYPES,
     ConfirmationRequiredError,
@@ -151,6 +166,133 @@ def _tx_column_config() -> dict[str, object]:
     }
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_csv_cell(value: object) -> str:
+    if value is None:
+        return ""
+    text = str(value)
+    if text and text[0] in _CSV_FORMULA_PREFIXES:
+        return "'" + text
+    return text
+
+
+def _parse_uploaded_settlement_bytes(filename: str, raw_bytes: bytes) -> list[SettlementRecord]:
+    """Validate uploaded bytes and parse CSV or JSON settlement records."""
+    if len(raw_bytes) > MAX_REPORT_BYTES:
+        raise ReconciliationInputError(
+            f"Uploaded file exceeds maximum allowed size of {MAX_REPORT_BYTES} bytes."
+        )
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ReconciliationInputError("Uploaded settlement file must be valid UTF-8 text.") from None
+
+    ext = Path(filename).suffix.lower()
+    if ext == ".csv":
+        return parse_settlement_csv(raw_text)
+    if ext == ".json":
+        return parse_settlement_json(raw_text)
+    raise ReconciliationInputError("Only .csv and .json files are supported.")
+
+
+def _build_synthetic_settlement_csv(account_id: int) -> str:
+    """Return a deterministic synthetic settlement CSV for demo/testing."""
+    if account_id == 1:
+        return (
+            "transaction_id,amount,currency,status,settled_at,merchant\n"
+            "txn_1005,49.99,USD,settled,2026-12-03T10:15:00Z,CloudNote Pro\n"
+            "txn_1005,49.99,USD,settled,2026-12-03T10:16:00Z,CloudNote Pro\n"
+            "txn_1006,64.00,USD,settled,2026-12-07T18:10:00Z,FreshMart Grocery\n"
+            "txn_1007,21.99,USD,settled,2026-12-10T02:20:00Z,StreamBox Plus\n"
+            "txn_9999,18.50,USD,settled,2026-12-22T09:00:00Z,Unknown External Merchant\n"
+        )
+    return (
+        "transaction_id,amount,currency,status,settled_at,merchant\n"
+        "txn_2003,27.50,USD,settled,2026-12-14T19:25:00Z,GreenBowl Kitchen\n"
+        "txn_2002,42.00,USD,settled,2026-12-04T09:55:00Z,AeroTickets\n"
+        "txn_9998,15.00,USD,settled,2026-12-22T09:00:00Z,Unknown External Merchant\n"
+    )
+
+
+def _format_reconciliation_rows(
+    report: ReconciliationReport,
+    category_filter: str,
+) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for item in report.items:
+        if category_filter == "discrepancies_only" and item.category == "matched":
+            continue
+        if category_filter not in ("all", "discrepancies_only") and item.category != category_filter:
+            continue
+        int_amt = (
+            format_amount(item.internal_amount_cents, item.internal_currency or "USD")
+            if item.internal_amount_cents is not None
+            else "—"
+        )
+        ext_amt = (
+            format_amount(item.external_amount_cents, item.external_currency or "USD")
+            if item.external_amount_cents is not None
+            else "—"
+        )
+        rows.append(
+            {
+                "Transaction ID": item.transaction_id,
+                "Category": item.category,
+                "Internal Amount": int_amt,
+                "Internal Currency": item.internal_currency or "—",
+                "External Amount": ext_amt,
+                "External Currency": item.external_currency or "—",
+                "Internal Status": item.internal_status or "—",
+                "External Status": item.external_status or "—",
+                "Detail": item.detail,
+            }
+        )
+    return rows
+
+
+def _export_reconciliation_csv(report: ReconciliationReport) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "transaction_id",
+            "category",
+            "internal_amount_cents",
+            "internal_currency",
+            "external_amount_cents",
+            "external_currency",
+            "internal_status",
+            "external_status",
+            "detail",
+        ]
+    )
+    for item in report.items:
+        writer.writerow(
+            [
+                _safe_csv_cell(item.transaction_id),
+                _safe_csv_cell(item.category),
+                _safe_csv_cell(item.internal_amount_cents),
+                _safe_csv_cell(item.internal_currency),
+                _safe_csv_cell(item.external_amount_cents),
+                _safe_csv_cell(item.external_currency),
+                _safe_csv_cell(item.internal_status),
+                _safe_csv_cell(item.external_status),
+                _safe_csv_cell(item.detail),
+            ]
+        )
+    return buf.getvalue()
+
+
+def _export_reconciliation_json(report: ReconciliationReport) -> str:
+    payload = {
+        "summary": asdict(report.summary),
+        "items": [asdict(item) for item in report.items],
+    }
+    return json.dumps(payload, indent=2)
+
+
 def main() -> None:
     st.set_page_config(
         page_title="PayAssist — Payment Support Assistant",
@@ -212,17 +354,22 @@ def main() -> None:
                 prev_account_id = st.session_state.get("active_account_id")
                 if prev_account_id is not None and prev_account_id != account_id:
                     st.session_state.pop(f"pending_ticket_{prev_account_id}", None)
+                    st.session_state.pop(f"recon_source_{prev_account_id}", None)
+                    st.session_state.pop(f"recon_report_{prev_account_id}", None)
+                    st.session_state.pop(f"recon_report_scope_{prev_account_id}", None)
+                    st.session_state.pop(f"recon_upload_sig_{prev_account_id}", None)
                 st.session_state["active_account_id"] = account_id
                 year_month = st.text_input("Spending month (YYYY-MM)", value="2026-12")
             st.caption("All queries and actions are strictly scoped to the selected account.")
 
-        tab_overview, tab_refunds, tab_tickets, tab_policies, tab_chat = st.tabs(
+        tab_overview, tab_refunds, tab_tickets, tab_policies, tab_chat, tab_reconcile = st.tabs(
             [
                 ":material/dashboard: Overview",
                 ":material/verified_user: Refund Check",
                 ":material/confirmation_number: Support Tickets",
                 ":material/policy: Policy Search",
                 ":material/smart_toy: AI Chat (Gemini)",
+                ":material/balance: Reconciliation",
             ]
         )
 
@@ -506,6 +653,194 @@ def main() -> None:
                             st.error(str(exc))
                         except Exception:
                             st.error("An unexpected error occurred. Please try again.")
+
+        with tab_reconcile:
+            with st.container(border=True):
+                st.subheader("Payment reconciliation", icon=":material/balance:")
+                st.caption(
+                    "Compare active account transactions against an external CSV or JSON "
+                    "settlement report. Uploaded files stay in session memory only."
+                )
+
+                recon_source_key = f"recon_source_{account_id}"
+                recon_report_key = f"recon_report_{account_id}"
+                recon_report_scope_key = f"recon_report_scope_{account_id}"
+                recon_upload_sig_key = f"recon_upload_sig_{account_id}"
+
+                in_col1, in_col2 = st.columns([3, 1.4], vertical_alignment="bottom")
+                uploaded_file = in_col1.file_uploader(
+                    "Upload settlement report (CSV or JSON)",
+                    type=["csv", "json"],
+                    key=f"recon_upload_{account_id}",
+                )
+                if uploaded_file is not None:
+                    raw_bytes = uploaded_file.getvalue()
+                    upload_sig = (
+                        uploaded_file.name,
+                        hashlib.sha256(raw_bytes).hexdigest(),
+                    )
+                    if upload_sig != st.session_state.get(recon_upload_sig_key):
+                        st.session_state[recon_upload_sig_key] = upload_sig
+                        st.session_state.pop(recon_report_key, None)
+                        st.session_state.pop(recon_report_scope_key, None)
+                        try:
+                            parsed_records = _parse_uploaded_settlement_bytes(
+                                uploaded_file.name, raw_bytes
+                            )
+                            st.session_state[recon_source_key] = {
+                                "filename": uploaded_file.name,
+                                "records": parsed_records,
+                            }
+                        except ReconciliationInputError as exc:
+                            st.session_state.pop(recon_source_key, None)
+                            st.error(str(exc))
+                else:
+                    st.session_state.pop(recon_upload_sig_key, None)
+
+                if in_col2.button(
+                    "Load sample settlement report",
+                    key=f"recon_sample_btn_{account_id}",
+                    icon=":material/dataset:",
+                    width="stretch",
+                ):
+                    sample_csv = _build_synthetic_settlement_csv(account_id)
+                    sample_records = parse_settlement_csv(sample_csv)
+                    st.session_state[recon_source_key] = {
+                        "filename": f"sample_settlement_acct_{account_id}.csv",
+                        "records": sample_records,
+                    }
+                    st.session_state.pop(recon_report_key, None)
+                    st.session_state.pop(recon_report_scope_key, None)
+
+                loaded_source = st.session_state.get(recon_source_key)
+                loaded_records: list[SettlementRecord] = (
+                    list(loaded_source["records"])
+                    if isinstance(loaded_source, dict)
+                    else []
+                )
+                if isinstance(loaded_source, dict):
+                    st.info(
+                        f"Loaded `{loaded_source['filename']}` "
+                        f"({len(loaded_records)} record(s))."
+                    )
+
+                run_col1, run_col2 = st.columns([2.5, 1], vertical_alignment="bottom")
+                scope_to_month = run_col1.checkbox(
+                    f"Scope internal transactions to {year_month.strip() or 'selected month'}",
+                    value=True,
+                    key=f"recon_scope_month_{account_id}",
+                )
+                target_month = year_month.strip() if scope_to_month else None
+                if (
+                    recon_report_key in st.session_state
+                    and st.session_state.get(recon_report_scope_key) != target_month
+                ):
+                    st.session_state.pop(recon_report_key, None)
+                    st.session_state.pop(recon_report_scope_key, None)
+                    st.info("Month scope changed. Click **Reconcile** to refresh results.")
+
+                if run_col2.button(
+                    "Reconcile",
+                    type="primary",
+                    key=f"recon_run_{account_id}",
+                    icon=":material/play_arrow:",
+                    disabled=not isinstance(loaded_source, dict),
+                    width="stretch",
+                ):
+                    try:
+                        with st.spinner("Reconciling transactions..."):
+                            report = reconcile_transactions(
+                                conn=conn,
+                                account_id=account_id,
+                                external_records=loaded_records,
+                                year_month=target_month,
+                            )
+                        st.session_state[recon_report_key] = report
+                        st.session_state[recon_report_scope_key] = target_month
+                    except (ValueError, DatabaseError) as exc:
+                        st.error(str(exc))
+
+            report_obj = st.session_state.get(recon_report_key)
+            if isinstance(report_obj, ReconciliationReport):
+                summary = report_obj.summary
+                counts = summary.counts_by_category
+
+                r1_c1, r1_c2, r1_c3, r1_c4 = st.columns(4)
+                r1_c1.metric("Matched", str(summary.matched_count), border=True)
+                r1_c2.metric("Total Discrepancies", str(summary.discrepancy_count), border=True)
+                r1_c3.metric("Missing in External", str(counts["missing_in_external"]), border=True)
+                r1_c4.metric("Missing in Internal", str(counts["missing_in_internal"]), border=True)
+
+                r2_c1, r2_c2, r2_c3 = st.columns(3)
+                r2_c1.metric("Amount Mismatches", str(counts["amount_mismatch"]), border=True)
+                r2_c2.metric("Status Mismatches", str(counts["status_mismatch"]), border=True)
+                r2_c3.metric("Duplicate External", str(counts["duplicate_external"]), border=True)
+
+                with st.container(border=True):
+                    st.subheader("Settled totals by currency", icon=":material/payments:")
+                    if summary.mixed_currencies:
+                        st.warning(
+                            "Mixed currencies detected across settled records. Totals are shown "
+                            "separately by currency without an aggregate cross-currency variance."
+                        )
+                    if summary.totals_by_currency:
+                        for ccy, vals in summary.totals_by_currency.items():
+                            c_col1, c_col2, c_col3 = st.columns(3)
+                            c_col1.metric(
+                                f"{ccy} Internal Settled",
+                                format_amount(vals["internal_settled_cents"], ccy),
+                                border=True,
+                            )
+                            c_col2.metric(
+                                f"{ccy} External Settled",
+                                format_amount(vals["external_settled_cents"], ccy),
+                                border=True,
+                            )
+                            c_col3.metric(
+                                f"{ccy} Net Variance",
+                                format_amount(vals["net_variance_cents"], ccy),
+                                border=True,
+                            )
+                    else:
+                        st.info("No settled totals to summarize.")
+
+                with st.container(border=True):
+                    st.subheader("Reconciliation results", icon=":material/table_chart:")
+                    category_filter = st.selectbox(
+                        "Filter by category",
+                        options=["all", "discrepancies_only", *RECONCILIATION_CATEGORIES],
+                        key=f"recon_filter_{account_id}",
+                    )
+                    table_rows = _format_reconciliation_rows(report_obj, category_filter)
+                    if table_rows:
+                        st.dataframe(table_rows, width="stretch", hide_index=True)
+                    elif category_filter == "discrepancies_only":
+                        st.success("No discrepancies found for this reconciliation run.")
+                    else:
+                        st.info("No records match the selected category.")
+
+                    exp_c1, exp_c2 = st.columns(2)
+                    exp_c1.download_button(
+                        "Download CSV Report",
+                        data=_export_reconciliation_csv(report_obj),
+                        file_name=f"reconciliation_report_acct_{account_id}.csv",
+                        mime="text/csv",
+                        key=f"recon_dl_csv_{account_id}",
+                        width="stretch",
+                    )
+                    exp_c2.download_button(
+                        "Download JSON Report",
+                        data=_export_reconciliation_json(report_obj),
+                        file_name=f"reconciliation_report_acct_{account_id}.json",
+                        mime="application/json",
+                        key=f"recon_dl_json_{account_id}",
+                        width="stretch",
+                    )
+            else:
+                st.info(
+                    "Upload a CSV/JSON settlement report or load the sample report, then click "
+                    "**Reconcile** to view summary metrics and discrepancies."
+                )
     except DatabaseError as exc:
         st.error(str(exc))
     finally:

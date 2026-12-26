@@ -234,7 +234,7 @@ def test_e2e_streamlit_all_tabs_chat_confirmation_and_isolation(
     at = AppTest.from_file(str(APP_PATH))
     at.run(timeout=15)
     assert not at.exception
-    assert len(at.tabs) == 5
+    assert len(at.tabs) == 6
 
     # Tab 2: Refund Check
     at.text_input[1].set_value("txn_1006")
