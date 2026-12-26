@@ -66,7 +66,11 @@ def test_corrupt_database_raises_safe_database_error_and_logs(
     assert str(corrupt_path) not in msg
     assert "corrupt_secret_path" not in msg
     # Developer diagnostics are still logged.
-    assert any("Failed to initialize SQLite schema" in r.message for r in caplog.records)
+    assert any(
+        "Failed to connect to SQLite database" in r.message
+        or "Failed to initialize SQLite schema" in r.message
+        for r in caplog.records
+    )
 
 
 def test_locked_database_raises_database_error_instead_of_empty_result(tmp_path: Path) -> None:

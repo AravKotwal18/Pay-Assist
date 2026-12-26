@@ -15,9 +15,12 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from payassist.logging_config import get_logger
+
 DEFAULT_POLICIES_DIR = Path(__file__).resolve().parents[2] / "policies"
 MAX_TOP_K = 10
 MAX_QUERY_LENGTH = 500
+logger = get_logger(__name__)
 
 _TOKEN_PATTERN = re.compile(r"[a-z0-9_]+")
 _STOP_WORDS = frozenset(
@@ -149,6 +152,7 @@ def load_policy_chunks(policies_dir: str | Path = DEFAULT_POLICIES_DIR) -> list[
     """Load and chunk all Markdown files in ``policies_dir``."""
     directory = Path(policies_dir).resolve()
     if not directory.is_dir():
+        logger.error("Policy directory unavailable during policy load")
         raise FileNotFoundError(f"Policies directory not found: {directory}")
 
     chunks: list[PolicyChunk] = []

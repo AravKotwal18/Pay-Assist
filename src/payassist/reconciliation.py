@@ -19,10 +19,12 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from payassist.database import get_transactions_for_reconciliation
+from payassist.logging_config import get_logger
 
 MAX_REPORT_BYTES = 1_048_576  # 1 MiB
 MAX_REPORT_RECORDS = 5_000
 MAX_AMOUNT_CENTS = 100_000_000  # $1,000,000.00 upper bound per transaction
+logger = get_logger(__name__)
 
 # Explicit ISO 4217 allowlist of supported currencies (PayAssist uses USD by default).
 SUPPORTED_CURRENCIES = frozenset({"USD", "EUR", "GBP", "CAD", "AUD", "INR", "CHF", "SGD"})
@@ -308,6 +310,7 @@ def parse_settlement_csv(raw_csv: str) -> list[SettlementRecord]:
                 )
             records.append(_validate_record(row))
     except csv.Error:
+        logger.warning("Failed to parse CSV settlement report (reason=csv_error)")
         raise ReconciliationInputError("Malformed CSV in settlement report.") from None
     return records
 
@@ -318,6 +321,7 @@ def parse_settlement_json(raw_json: str) -> list[SettlementRecord]:
     try:
         parsed = json.loads(text, parse_float=Decimal)
     except json.JSONDecodeError:
+        logger.warning("Failed to parse JSON settlement report (reason=json_decode_error)")
         raise ReconciliationInputError("Malformed JSON in settlement report.") from None
 
     if isinstance(parsed, dict):

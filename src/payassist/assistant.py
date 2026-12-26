@@ -12,7 +12,9 @@ Core safety design:
 from __future__ import annotations
 
 import os
+import random
 import sqlite3
+import time
 from dataclasses import asdict, dataclass
 from typing import Any, Callable
 
@@ -30,6 +32,7 @@ from payassist.guardrails import (
     redact_secrets,
     validate_user_message,
 )
+from payassist.logging_config import get_logger
 from payassist.policies import search_policies
 from payassist.tools import (
     ConfirmationRequiredError,
@@ -42,6 +45,62 @@ DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 MAX_TOOL_ROUNDS = 5
 MAX_HISTORY_MESSAGES = 20
+MAX_GEMINI_ATTEMPTS = 3
+_BASE_BACKOFF_SECONDS = 0.25
+_MAX_BACKOFF_SECONDS = 1.5
+logger = get_logger(__name__)
+
+
+def _classify_provider_error(exc: Exception) -> tuple[str, bool]:
+    """Classify a Gemini/transport exception into ``(category, retryable)``."""
+    try:
+        from google.genai import errors as genai_errors
+
+        if isinstance(exc, genai_errors.APIError):
+            code = getattr(exc, "code", None)
+            if code == 429:
+                return "rate_limit", True
+            if code == 503:
+                return "unavailable", True
+            if code == 401:
+                return "authentication", False
+            if code == 403:
+                return "permission", False
+            if code == 400:
+                return "bad_request", False
+            return "provider_error", False
+    except ImportError:
+        pass
+
+    if isinstance(exc, TimeoutError):
+        return "timeout", True
+    if isinstance(exc, ConnectionError):
+        return "connection", True
+
+    try:
+        import httpx
+
+        if isinstance(exc, httpx.TimeoutException):
+            return "timeout", True
+        if isinstance(exc, (httpx.ConnectError, httpx.RemoteProtocolError)):
+            return "connection", True
+    except ImportError:
+        pass
+
+    lower = str(exc).lower()
+    if "api_key" in lower or "api key" in lower or "unauthorized" in lower or "401" in lower:
+        return "authentication", False
+    if "permission" in lower or "forbidden" in lower or "403" in lower:
+        return "permission", False
+    if "400" in lower or "bad request" in lower or "invalid argument" in lower:
+        return "bad_request", False
+    if "rate limit" in lower or "quota" in lower or "resource_exhausted" in lower or "429" in lower:
+        return "rate_limit", True
+    if "timeout" in lower or "timed out" in lower or "deadline" in lower:
+        return "timeout", True
+    if "503" in lower or "unavailable" in lower:
+        return "unavailable", True
+    return "provider_error", False
 
 
 class ProviderError(RuntimeError):
@@ -489,6 +548,7 @@ def build_gemini_generate_fn(
     api_key: str | None = None,
     model: str | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> GenerateFn:
     """Create a ``GenerateFn`` backed by the official ``google-genai`` SDK.
 
@@ -578,14 +638,33 @@ def build_gemini_generate_fn(
             tools=[types.Tool(function_declarations=tool_declarations)],
             temperature=0.0,
         )
-        try:
-            response = client.models.generate_content(
-                model=resolved_model,
-                contents=contents,
-                config=config,
-            )
-        except Exception as exc:
-            raise ProviderError(sanitize_error_message(exc, secret=resolved_key)) from None
+        response = None
+        for attempt in range(1, MAX_GEMINI_ATTEMPTS + 1):
+            try:
+                response = client.models.generate_content(
+                    model=resolved_model,
+                    contents=contents,
+                    config=config,
+                )
+                break
+            except Exception as exc:
+                category, retryable = _classify_provider_error(exc)
+                will_retry = retryable and attempt < MAX_GEMINI_ATTEMPTS
+                logger.warning(
+                    "Gemini provider request failed (provider=gemini, model=%s, category=%s, attempt=%s/%s, will_retry=%s)",
+                    resolved_model,
+                    category,
+                    attempt,
+                    MAX_GEMINI_ATTEMPTS,
+                    will_retry,
+                )
+                if not will_retry:
+                    raise ProviderError(sanitize_error_message(exc, secret=resolved_key)) from None
+                delay = min(
+                    _MAX_BACKOFF_SECONDS,
+                    _BASE_BACKOFF_SECONDS * (2 ** (attempt - 1)),
+                ) + random.uniform(0.0, 0.15)
+                sleep_fn(delay)
 
         calls: list[ToolCall] = []
         function_calls = getattr(response, "function_calls", None)
@@ -593,6 +672,7 @@ def build_gemini_generate_fn(
             for fc in function_calls:
                 name = getattr(fc, "name", None)
                 if not isinstance(name, str) or not name:
+                    logger.warning("Gemini returned a malformed tool call (model=%s)", resolved_model)
                     raise ProviderError("Gemini returned a malformed tool call.")
                 raw_args = getattr(fc, "args", None)
                 calls.append(ToolCall(name=name, args=dict(raw_args) if isinstance(raw_args, dict) else {}))

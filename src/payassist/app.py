@@ -43,6 +43,7 @@ from payassist.database import (  # noqa: E402
     setup_database,
 )
 from payassist.guardrails import detect_suspicious_prompt, validate_user_message  # noqa: E402
+from payassist.logging_config import configure_logging, get_logger  # noqa: E402
 from payassist.policies import search_policies  # noqa: E402
 from payassist.reconciliation import (  # noqa: E402
     MAX_REPORT_BYTES,
@@ -63,6 +64,7 @@ from payassist.tools import (  # noqa: E402
 )
 
 load_dotenv()
+logger = get_logger(__name__)
 
 
 def _resolve_gemini_api_key() -> str | None:
@@ -294,6 +296,7 @@ def _export_reconciliation_json(report: ReconciliationReport) -> str:
 
 
 def main() -> None:
+    configure_logging()
     st.set_page_config(
         page_title="PayAssist — Payment Support Assistant",
         page_icon=":material/account_balance_wallet:",
@@ -472,11 +475,21 @@ def main() -> None:
             st.subheader("Check Standard 30-Day Refund Eligibility")
             tx_id = st.text_input("Transaction ID", value="txn_1006")
             if st.button("Check Eligibility"):
-                result = check_refund_eligibility(conn, account_id, tx_id.strip())
-                if result.eligible:
-                    st.success(f"ELIGIBLE ({result.reason_code}): {result.explanation}")
-                else:
-                    st.warning(f"NOT ELIGIBLE ({result.reason_code}): {result.explanation}")
+                try:
+                    result = check_refund_eligibility(conn, account_id, tx_id.strip())
+                    if result.eligible:
+                        st.success(f"ELIGIBLE ({result.reason_code}): {result.explanation}")
+                    else:
+                        st.warning(f"NOT ELIGIBLE ({result.reason_code}): {result.explanation}")
+                except DatabaseError as exc:
+                    logger.warning(
+                        "Refund check database failure for account_id=%s (%s)",
+                        account_id,
+                        type(exc).__name__,
+                    )
+                    st.error("Refund services are temporarily unavailable. Please try again later.")
+                except ValueError as exc:
+                    st.warning(str(exc))
 
         with tab_tickets:
             st.subheader("Create a Support Ticket")
@@ -504,24 +517,45 @@ def main() -> None:
                     )
                 except (ValueError, LookupError, ConfirmationRequiredError) as exc:
                     st.error(str(exc))
+                except DatabaseError as exc:
+                    logger.warning(
+                        "Support ticket creation database failure for account_id=%s (%s)",
+                        account_id,
+                        type(exc).__name__,
+                    )
+                    st.error("Ticket services are temporarily unavailable. Please try again later.")
 
             st.subheader("Your Support Tickets")
-            tickets = get_support_tickets(conn, account_id, limit=20)
-            if tickets:
-                st.dataframe(tickets, width="stretch", hide_index=True)
-            else:
-                st.info("No support tickets yet.")
+            try:
+                tickets = get_support_tickets(conn, account_id, limit=20)
+                if tickets:
+                    st.dataframe(tickets, width="stretch", hide_index=True)
+                else:
+                    st.info("No support tickets yet.")
+            except DatabaseError as exc:
+                logger.warning(
+                    "Support ticket list database failure for account_id=%s (%s)",
+                    account_id,
+                    type(exc).__name__,
+                )
+                st.error("Ticket services are temporarily unavailable. Please try again later.")
 
         with tab_policies:
             st.subheader("Search Payment Support Policies")
             query = st.text_input("Search query", value="refund window")
             if query.strip():
-                matches = search_policies(query.strip(), top_k=3)
-                if not matches:
-                    st.info("No matching policy sections found.")
-                for match in matches:
-                    with st.expander(f"{match.source} — {match.section} (score: {match.score})"):
-                        st.markdown(match.content)
+                try:
+                    matches = search_policies(query.strip(), top_k=3)
+                    if not matches:
+                        st.info("No matching policy sections found.")
+                    for match in matches:
+                        with st.expander(f"{match.source} — {match.section} (score: {match.score})"):
+                            st.markdown(match.content)
+                except ValueError as exc:
+                    st.warning(str(exc))
+                except OSError as exc:
+                    logger.error("Policy search I/O failure (%s)", type(exc).__name__)
+                    st.error("Support policies are temporarily unavailable. Please try again later.")
 
         with tab_chat:
             st.subheader("Chat with PayAssist (Google Gemini)")
@@ -651,7 +685,12 @@ def main() -> None:
                                         st.json(list(reply.tool_events))
                         except (ProviderError, ValueError) as exc:
                             st.error(str(exc))
-                        except Exception:
+                        except Exception as exc:
+                            logger.error(
+                                "Unexpected AI Chat failure for account_id=%s (%s)",
+                                account_id,
+                                type(exc).__name__,
+                            )
                             st.error("An unexpected error occurred. Please try again.")
 
         with tab_reconcile:

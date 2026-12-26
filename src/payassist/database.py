@@ -12,16 +12,22 @@ All currency amounts are stored and calculated as integer minor units
 
 from __future__ import annotations
 
-import logging
 import re
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
+from payassist.logging_config import get_logger
+
 DEFAULT_DB_PATH = Path("data/payassist.db")
 MAX_LIMIT = 50
+SQLITE_BUSY_TIMEOUT_MS = 5000
+_REQUIRED_TABLES = frozenset({"accounts", "transactions", "support_tickets"})
 _YEAR_MONTH_PATTERN = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
-logger = logging.getLogger(__name__)
+_INITIALIZED_DB_PATHS: set[str] = set()
+_INIT_LOCK = threading.Lock()
+logger = get_logger(__name__)
 
 
 class DatabaseError(RuntimeError):
@@ -129,9 +135,14 @@ def connect(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
         target = ":memory:"
 
     try:
-        conn = sqlite3.connect(target)
+        conn = sqlite3.connect(target, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS};")
+        if target != ":memory:":
+            current_mode = str(conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower()
+            if current_mode != "wal":
+                conn.execute("PRAGMA journal_mode = WAL;")
         return conn
     except sqlite3.Error as exc:
         logger.exception("Failed to connect to SQLite database")
@@ -175,12 +186,43 @@ def seed_database(conn: sqlite3.Connection) -> None:
         raise DatabaseError(_safe_sqlite_message(exc)) from None
 
 
+def _is_database_initialized(conn: sqlite3.Connection) -> bool:
+    """Return True only when all required tables exist and seed accounts are present."""
+    try:
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('accounts', 'transactions', 'support_tickets')"
+        ).fetchall()
+        if {str(r["name"]) for r in rows} != _REQUIRED_TABLES:
+            return False
+        has_account = conn.execute("SELECT 1 FROM accounts LIMIT 1").fetchone()
+        return has_account is not None
+    except sqlite3.Error as exc:
+        logger.exception("Failed to inspect SQLite initialization state")
+        raise DatabaseError(_safe_sqlite_message(exc)) from None
+
+
 def setup_database(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
     """Create tables, seed synthetic data, and return the open connection."""
-    conn = connect(db_path)
-    init_schema(conn)
-    seed_database(conn)
-    return conn
+    if db_path == ":memory:":
+        conn = connect(db_path)
+        init_schema(conn)
+        seed_database(conn)
+        return conn
+
+    resolved_key = str(Path(db_path).resolve())
+    if resolved_key in _INITIALIZED_DB_PATHS:
+        conn = connect(db_path)
+        if _is_database_initialized(conn):
+            return conn
+        conn.close()
+
+    with _INIT_LOCK:
+        conn = connect(db_path)
+        if not _is_database_initialized(conn):
+            init_schema(conn)
+            seed_database(conn)
+        _INITIALIZED_DB_PATHS.add(resolved_key)
+        return conn
 
 
 def _validate_account_id(account_id: int) -> None:

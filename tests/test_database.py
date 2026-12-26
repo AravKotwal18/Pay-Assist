@@ -17,6 +17,7 @@ from payassist.database import (  # noqa: E402
     get_failed_payments,
     get_monthly_spending,
     get_recent_transactions,
+    insert_support_ticket,
     seed_database,
     setup_database,
 )
@@ -102,3 +103,113 @@ def test_foreign_key_rejects_unknown_account(db_conn: sqlite3.Connection) -> Non
             """,
             ("txn_bad_2", 999, 1000, "USD", "settled", "Ghost Shop", "2026-12-22T10:00:00Z", None),
         )
+
+
+def test_file_backed_connection_enables_wal_busy_timeout_and_foreign_keys(tmp_path: Path) -> None:
+    db_file = tmp_path / "wal_check.db"
+    conn = setup_database(db_file)
+    try:
+        journal = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+        busy = conn.execute("PRAGMA busy_timeout;").fetchone()[0]
+        fk = conn.execute("PRAGMA foreign_keys;").fetchone()[0]
+        assert str(journal).lower() == "wal"
+        assert int(busy) == 5000
+        assert int(fk) == 1
+    finally:
+        conn.close()
+
+
+def test_in_memory_connection_remains_compatible() -> None:
+    conn = setup_database(":memory:")
+    try:
+        journal = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+        busy = conn.execute("PRAGMA busy_timeout;").fetchone()[0]
+        fk = conn.execute("PRAGMA foreign_keys;").fetchone()[0]
+        assert str(journal).lower() == "memory"
+        assert int(busy) == 5000
+        assert int(fk) == 1
+    finally:
+        conn.close()
+
+
+def test_repeated_setup_preserves_existing_records(tmp_path: Path) -> None:
+    db_file = tmp_path / "repeat_init.db"
+    conn1 = setup_database(db_file)
+    try:
+        insert_support_ticket(
+            conn1,
+            ticket_id="tkt_persist_1",
+            account_id=1,
+            transaction_id="txn_1006",
+            ticket_type="refund_request",
+            summary="Existing ticket",
+            created_at="2026-12-22T10:00:00Z",
+        )
+    finally:
+        conn1.close()
+
+    conn2 = setup_database(db_file)
+    try:
+        row = conn2.execute(
+            "SELECT ticket_id FROM support_tickets WHERE ticket_id = ?",
+            ("tkt_persist_1",),
+        ).fetchone()
+        assert row is not None
+        assert row["ticket_id"] == "tkt_persist_1"
+    finally:
+        conn2.close()
+
+
+def test_concurrent_setup_database_initializes_safely(tmp_path: Path) -> None:
+    import threading
+
+    db_file = tmp_path / "concurrent_init.db"
+    barrier = threading.Barrier(4)
+    errors: list[Exception] = []
+
+    def _worker() -> None:
+        try:
+            barrier.wait(timeout=5)
+            c = setup_database(db_file)
+            try:
+                rows = get_recent_transactions(c, account_id=1, limit=5)
+                assert len(rows) == 5
+            finally:
+                c.close()
+        except Exception as exc:  # pragma: no cover - captured for assertion
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert errors == []
+
+
+def test_lock_contention_exceeding_busy_timeout_raises_database_error(tmp_path: Path) -> None:
+    from payassist.database import DatabaseError, connect
+
+    db_file = tmp_path / "lock_timeout.db"
+    setup_database(db_file).close()
+
+    holder = connect(db_file)
+    contender = connect(db_file)
+    try:
+        contender.execute("PRAGMA busy_timeout = 50;")
+        holder.execute("BEGIN EXCLUSIVE;")
+        with pytest.raises(DatabaseError, match="busy or locked"):
+            insert_support_ticket(
+                contender,
+                ticket_id="tkt_locked_1",
+                account_id=1,
+                transaction_id="txn_1006",
+                ticket_type="general",
+                summary="Should fail on lock",
+                created_at="2026-12-22T10:00:00Z",
+            )
+    finally:
+        holder.rollback()
+        holder.close()
+        contender.close()
